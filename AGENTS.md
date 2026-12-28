@@ -4,12 +4,12 @@
 
 ## 固定信息
 
-| 项 | 值 |
-| --- | --- |
-| 项目目录 | D:\Study\AI_LLM_DEV\Projects\nanocode |
-| 虚拟环境 | D:\Study\AI_LLM_DEV\Projects\nanocode\.venv |
+| 项         | 值                                                          |
+| ---------- | ----------------------------------------------------------- |
+| 项目目录   | D:\Study\AI_LLM_DEV\Projects\nanocode                       |
+| 虚拟环境   | D:\Study\AI_LLM_DEV\Projects\nanocode\.venv                 |
 | 依赖与命令 | 一律 uv（uv sync / uv add / uv run），不要裸 pip、裸 python |
-| Shell | pwsh 7+，调用形式：pwsh -NoLogo -NoProfile -Command ... |
+| Shell      | pwsh 7+，调用形式：pwsh -NoLogo -NoProfile -Command ...     |
 
 ## 命令模板
 
@@ -19,7 +19,7 @@ Set-Location D:\Study\AI_LLM_DEV\Projects\nanocode    # 每个会话第一件事
 uv sync                                              # 安装 / 同步依赖到 .venv
 uv add <package>                                     # 新增依赖
 
-uv run uvicorn web_server:app --host 127.0.0.1 --port 8001   # Web → http://127.0.0.1:8001
+uv run uvicorn web_server:app --host 127.0.0.1 --port 8001 --reload   # Web → http://127.0.0.1:8001
 uv run python nanocode.py                                    # CLI
 
 uv run python -m compileall -q nanocode.py web_server.py     # 语法检查

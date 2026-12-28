@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>nanocode · Agent Trace</title>
+  <title>loopwrightLGH · Agent Trace</title>
   <style>
     :root {
       color-scheme: dark;
@@ -12,6 +12,7 @@
       --green: #86efac; --red: #fca5a5; --amber: #fcd34d;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body { margin: 0; background: radial-gradient(circle at 15% 0%, #17253b 0, transparent 35%), var(--bg); color: var(--text); font: 14px/1.6 Inter, ui-sans-serif, system-ui, -apple-system, "PingFang SC", sans-serif; height: 100vh; display: flex; flex-direction: column; }
     header { padding: 14px 24px; border-bottom: 1px solid var(--border); background: rgba(11,14,20,.85); backdrop-filter: blur(12px); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
     .brand { display: flex; align-items: center; gap: 12px; font-weight: 750; font-size: 18px; letter-spacing: -.3px; }
@@ -23,7 +24,45 @@
     button { font: inherit; cursor: pointer; }
     .ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; }
     .ghost:hover { color: var(--text); border-color: var(--muted); }
-    main { flex: 1; overflow-y: auto; padding: 28px 20px 20px; }
+    .perm-select-wrap { position: relative; display: inline-flex; align-items: center; }
+    .perm-select { appearance: none; -webkit-appearance: none; background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 26px 6px 10px; font-size: 12px; line-height: 1.2; cursor: pointer; outline: 0; }
+    .perm-select:hover, .perm-select:focus { color: var(--text); border-color: var(--muted); }
+    .perm-select option { background: var(--panel); color: var(--text); }
+    .perm-select-wrap.mode-interactive .perm-select { color: var(--cyan); border-color: rgba(94,234,212,.35); background: rgba(94,234,212,.08); }
+    .perm-select-wrap.mode-full .perm-select { color: var(--red); border-color: rgba(252,165,165,.4); background: rgba(252,165,165,.1); }
+    .perm-caret { position: absolute; right: 8px; pointer-events: none; color: #5b6b80; font-size: 10px; }
+    .perm-select-wrap.mode-interactive .perm-caret { color: var(--cyan); }
+    .perm-select-wrap.mode-full .perm-caret { color: var(--red); }
+    .workspace-btn { display: flex; align-items: center; gap: 6px; max-width: 190px; background: transparent; color: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
+    .workspace-btn:hover { color: var(--text); border-color: var(--muted); }
+    .workspace-btn .ws-icon { flex: none; }
+    .workspace-btn .ws-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .workspace-btn .ws-caret { flex: none; color: #5b6b80; font-size: 10px; }
+    .modal-backdrop { position: fixed; inset: 0; z-index: 50; background: rgba(4,7,12,.65); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .modal { width: min(560px, 100%); max-height: min(78vh, 620px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 70px rgba(0,0,0,.45); overflow: hidden; }
+    .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 12px; }
+    .modal-title { font-size: 15px; font-weight: 750; }
+    .modal-close { border: 0; background: transparent; color: var(--muted); font-size: 16px; line-height: 1; padding: 4px 6px; border-radius: 6px; }
+    .modal-close:hover { color: var(--text); background: rgba(255,255,255,.06); }
+    .ws-current { margin: 0 18px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); display: flex; align-items: flex-start; gap: 10px; font-size: 12px; color: var(--muted); }
+    .ws-current span { flex: none; padding-top: 1px; }
+    .ws-current code { min-width: 0; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.5; overflow-wrap: anywhere; }
+    .ws-path-form { display: flex; gap: 8px; margin: 12px 18px 8px; }
+    .ws-path-form input { flex: 1; min-width: 0; background: #0e131c; border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 8px 10px; font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; outline: 0; }
+    .ws-path-form input:focus { border-color: #3b6b78; }
+    .ws-list-head { display: flex; align-items: center; gap: 10px; padding: 4px 18px 8px; }
+    .ws-up { padding: 5px 9px; font-size: 12px; }
+    .ws-up:disabled { opacity: .4; cursor: default; }
+    .ws-hint { color: var(--red); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ws-list { flex: 1; min-height: 140px; max-height: 300px; overflow-y: auto; margin: 0 18px; border: 1px solid var(--border); border-radius: 9px; background: #0b1018; padding: 6px; }
+    .ws-item { width: 100%; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--text); text-align: left; padding: 8px 10px; border-radius: 6px; font-size: 13px; }
+    .ws-item:hover { background: rgba(94,234,212,.08); color: var(--cyan); }
+    .ws-item .folder { color: var(--blue); }
+    .ws-empty { color: #64748b; font-size: 12px; padding: 14px 10px; }
+    .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 18px 16px; }
+    .ws-select { min-width: 108px; }
+    .workspace { flex: 1; display: flex; min-height: 0; }
+    main { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 20px 20px; }
     .stream { max-width: 920px; margin: 0 auto; }
     .welcome { border: 1px dashed var(--border); border-radius: 16px; padding: 30px; text-align: center; color: var(--muted); margin-top: 5vh; background: rgba(17,22,32,.55); }
     .welcome h1 { color: var(--text); font-size: 25px; margin: 0 0 8px; }
@@ -44,6 +83,14 @@
     .tool-name { color: var(--green); font-family: ui-monospace, Menlo, monospace; font-weight: 700; }
     .status { color: var(--amber); }
     .status.done { color: var(--green); }
+    .status.denied { color: var(--red); }
+    .approval-actions { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+    .approval-actions button { border-radius: 8px; padding: 6px 12px; font-weight: 700; border: 1px solid var(--border); background: var(--panel2); color: var(--text); }
+    .approval-actions .approve { background: rgba(134,239,172,.14); border-color: rgba(134,239,172,.4); color: var(--green); }
+    .approval-actions .reject { background: rgba(252,165,165,.12); border-color: rgba(252,165,165,.4); color: var(--red); }
+    .approval-actions button:disabled { opacity: .5; cursor: default; }
+    .approval-content { max-height: 180px; border-top: 1px solid var(--border); }
+    .approval-content:empty::before { content: "（空文件内容）"; color: #64748b; }
     .cmd { padding: 10px 14px; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--blue); background: #0b1018; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
     .term { margin: 0; padding: 10px 14px; max-height: 360px; overflow: auto; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cbd5e1; white-space: pre-wrap; overflow-wrap: anywhere; }
     .term:empty::before { content: "等待命令输出…"; color: #64748b; }
@@ -52,15 +99,8 @@
     details pre { margin: 8px 0 2px; white-space: pre-wrap; word-break: break-all; color: #cbd5e1; font-family: ui-monospace, monospace; }
     .error { border: 1px solid rgba(252,165,165,.35); background: rgba(127,29,29,.18); color: var(--red); padding: 12px 15px; border-radius: 10px; white-space: pre-wrap; }
     .notice { color: var(--amber); font-size: 13px; padding: 4px 0; }
-    footer { border-top: 1px solid var(--border); background: rgba(11,14,20,.95); padding: 12px 20px 14px; }
-    .composer { max-width: 920px; margin: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 10px 12px; display: flex; align-items: flex-end; gap: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.2); }
-    .composer:focus-within { border-color: #3b6b78; }
-    textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 1.5; max-height: 180px; min-height: 25px; padding: 3px 4px; }
-    .send { border: 0; border-radius: 9px; padding: 8px 16px; font-weight: 700; background: var(--cyan); color: #062c2a; min-width: 76px; }
-    .send.stop { background: var(--red); color: #3b0707; }
-    .hint { max-width: 920px; margin: 6px auto 0; color: #68778d; font-size: 11px; display: flex; justify-content: space-between; }
-    .workspace { flex: 1; display: flex; min-height: 0; }
-    main { min-width: 0; }
+    .step { display: flex; align-items: center; gap: 8px; color: #5b6b80; font: 11px ui-monospace, Menlo, monospace; margin: 0 0 14px; }
+    .step::after { content: ""; flex: 1; height: 1px; background: var(--border); }
     aside { width: 320px; flex: none; border-left: 1px solid var(--border); background: rgba(17,22,32,.62); padding: 18px 16px; overflow-y: auto; display: none; }
     aside.show { display: block; }
     .panel-title { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700; margin-bottom: 12px; }
@@ -70,93 +110,178 @@
     .gnode.active text { fill: var(--cyan); }
     .gedge { fill: none; stroke: #2d3a4f; stroke-width: 1.4; }
     .gedge.cond { stroke-dasharray: 4 3; }
-    .gedge.active { stroke: var(--cyan); }
+    .gedge.active { stroke: var(--cyan); stroke-width: 1.8; }
     .gstat { color: var(--muted); font-size: 12px; margin-top: 10px; }
     .gstat div { display: flex; justify-content: space-between; padding: 3px 0; }
     .gstat b { color: var(--cyan); font-family: ui-monospace, monospace; font-weight: 600; }
-    .step { display: flex; align-items: center; gap: 8px; color: #5b6b80; font: 11px ui-monospace, Menlo, monospace; margin: 0 0 14px; }
-    .step::after { content: ""; flex: 1; height: 1px; background: var(--border); }
-@media (max-width: 640px) { header { padding: 10px 14px; } .meta .cwd { display: none; } .user { max-width: 92%; } main { padding: 18px 12px; } aside { display: none !important; } }
+    .legend { color: #5b6b80; font-size: 11px; margin-top: 12px; line-height: 1.8; }
+    .todo-title { display: flex; justify-content: space-between; align-items: center; margin-top: 18px; }
+    .todo-title span { color: var(--cyan); font-family: ui-monospace, monospace; letter-spacing: 0; }
+    .todo-list { display: flex; flex-direction: column; gap: 6px; }
+    .todo-empty { color: #5b6b80; font-size: 12px; }
+    .todo-item { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; line-height: 1.5; color: var(--text); }
+    .todo-item .mark { flex: none; width: 15px; font-family: ui-monospace, monospace; color: var(--muted); }
+    .todo-item.in_progress .mark { color: var(--amber); }
+    .todo-item.completed { color: #6b7a90; text-decoration: line-through; }
+    .todo-item.completed .mark { color: var(--green); text-decoration: none; }
+    footer { border-top: 1px solid var(--border); background: rgba(11,14,20,.95); padding: 12px 20px 14px; }
+    .composer { max-width: 920px; margin: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 10px 12px; display: flex; align-items: flex-end; gap: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.2); }
+    .composer:focus-within { border-color: #3b6b78; }
+    textarea { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; line-height: 1.5; max-height: 180px; min-height: 25px; padding: 3px 4px; }
+    .actions { display: flex; align-items: center; gap: 8px; }
+    .send { border: 0; border-radius: 9px; padding: 8px 16px; font-weight: 700; background: var(--cyan); color: #062c2a; min-width: 76px; }
+    .send.stop { background: var(--red); color: #3b0707; }
+    .send:disabled { opacity: .55; cursor: default; }
+    .resume { border: 1px solid rgba(94,234,212,.4); background: rgba(94,234,212,.12); color: var(--cyan); border-radius: 9px; padding: 8px 14px; font-weight: 700; white-space: nowrap; }
+    .resume:hover { background: rgba(94,234,212,.2); }
+    .hint { max-width: 920px; margin: 6px auto 0; color: #68778d; font-size: 11px; display: flex; justify-content: space-between; }
+    @media (max-width: 860px) { aside { display: none !important; } }
+    @media (max-width: 640px) { header { padding: 10px 14px; } .meta .workspace-btn { max-width: 120px; } .user { max-width: 92%; } main { padding: 18px 12px; } }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand"><div class="logo">❯_</div><span>nanocode</span><span class="badge" id="model">loading…</span></div>
+    <div class="brand"><div class="logo">❯_</div><span>loopwrightLGH</span><span class="badge" id="model">loading…</span></div>
     <div class="meta">
       <span><i class="dot" id="keyDot"></i><span id="keyText">检查 API Key…</span></span>
-      <span class="cwd" id="cwd"></span>
+      <button class="workspace-btn" id="workspaceBtn" type="button" title="切换工作目录">
+        <span class="ws-icon">📁</span>
+        <span class="ws-name" id="workspaceName">…</span>
+        <span class="ws-caret">▾</span>
+      </button>
+      <label class="perm-select-wrap mode-interactive" id="permWrap" title="工具执行权限模式">
+        <select class="perm-select" id="permSelect" aria-label="工具执行权限模式">
+          <option value="interactive">🛡 交互模式</option>
+          <option value="full">⚡ 放飞模式</option>
+        </select>
+        <span class="perm-caret">▾</span>
+      </label>
       <button class="ghost" id="clearBtn" title="清空当前会话上下文">清空会话</button>
     </div>
   </header>
 
   <div class="workspace">
-  <main id="main"><div class="stream" id="stream">
-    <div class="welcome" id="welcome">
-      <h1>观察 Agent 的思考与工具调用</h1>
-      <div>模型回复、Bash 命令、文件读取和实时输出都会按执行顺序展示</div>
-      <div class="examples">
-        <button class="chip" data-prompt="查看当前目录的文件结构，并简单介绍这个项目">📁 查看当前项目结构</button>
-        <button class="chip" data-prompt="用 Python 计算 1 到 100 的和，并告诉我结果">🐍 运行 Python 计算</button>
-        <button class="chip" data-prompt="查看 nanocode.py 中 bash 和 read 工具的实现并解释它们的工作过程">🔍 解读工具实现</button>
+    <main id="main"><div class="stream" id="stream">
+      <div class="welcome" id="welcome">
+        <h1>观察 Agent 的思考与工具调用</h1>
+        <div>LangGraph 状态图把每一步路由到模型、审批、工具或终止节点；bash 与 write 调用需人工审批后执行</div>
+        <div class="examples">
+          <button class="chip" data-prompt="查看当前目录的文件结构，并简单介绍这个项目">📁 查看当前项目结构</button>
+          <button class="chip" data-prompt="用 Python 计算 1 到 100 的和，并告诉我结果">🐍 运行 Python 计算</button>
+          <button class="chip" data-prompt="在当前目录创建 hello.txt 文件并写入 Hello loopwrightLGH">✍️ 写入文件（需审批）</button>
+        </div>
       </div>
-    </div>
-  </div></main>
+    </div></main>
 
-  <aside id="side">
-    <div class="panel-title">LangGraph 状态图</div>
-    <div id="graph"></div>
-    <div class="gstat">
-      <div><span>当前节点</span><b id="curNode">—</b></div>
-      <div><span>步数</span><b id="stepInfo">0 / —</b></div>
-      <div><span>工具调用</span><b id="toolCount">0</b></div>
-    </div>
-  </aside>
+    <aside id="side">
+      <div class="panel-title">LangGraph 状态图</div>
+      <div id="graph"></div>
+      <div class="gstat">
+        <div><span>当前节点</span><b id="curNode">—</b></div>
+        <div><span>模型步数</span><b id="stepInfo">0 / —</b></div>
+        <div><span>工具调用</span><b id="toolCount">0</b></div>
+      </div>
+      <div class="panel-title todo-title">任务清单 <span id="todoProgress"></span></div>
+      <div id="todos" class="todo-list"><div class="todo-empty">暂无任务</div></div>
+      <div class="legend">实线：固定边 · 虚线：条件边</div>
+    </aside>
   </div>
 
   <footer>
     <form class="composer" id="form">
-      <textarea id="input" rows="1" placeholder="给 nanocode 下达任务，例如：查看当前目录有哪些文件…" autofocus></textarea>
-      <button class="send" id="sendBtn" type="submit">发送</button>
+      <textarea id="input" rows="1" placeholder="给 loopwrightLGH 下达任务，例如：查看当前目录有哪些文件…" autofocus></textarea>
+      <div class="actions">
+        <button class="resume" id="resumeBtn" type="button" hidden>▶ 继续</button>
+        <button class="send" id="sendBtn" type="submit">发送</button>
+      </div>
     </form>
     <div class="hint"><span>Enter 发送 · Shift + Enter 换行</span><span>命令由模型生成，请仅在受信任环境运行</span></div>
   </footer>
 
+  <div class="modal-backdrop" id="workspaceModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="workspaceTitle">
+      <div class="modal-head">
+        <div class="modal-title" id="workspaceTitle">切换工作目录</div>
+        <button class="modal-close" id="wsClose" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="ws-current">
+        <span>当前目录</span>
+        <code id="wsCurrentPath">—</code>
+      </div>
+      <form class="ws-path-form" id="wsPathForm">
+        <input id="wsPathInput" type="text" spellcheck="false" placeholder="输入目录路径，例如 D:\Projects" />
+        <button type="submit" class="ghost">前往</button>
+      </form>
+      <div class="ws-list-head">
+        <button type="button" class="ghost ws-up" id="wsUpBtn">↑ 上一级</button>
+        <span class="ws-hint" id="wsError"></span>
+      </div>
+      <div class="ws-list" id="wsList"></div>
+      <div class="modal-foot">
+        <button type="button" class="ghost" id="wsCancelBtn">取消</button>
+        <button type="button" class="send ws-select" id="wsSelectBtn">选择此目录</button>
+      </div>
+    </div>
+  </div>
+
   <script>
     const $ = id => document.getElementById(id);
-    const stream = $('stream'), main = $('main'), input = $('input'), sendBtn = $('sendBtn');
+    const stream = $('stream'), main = $('main'), input = $('input'), sendBtn = $('sendBtn'), resumeBtn = $('resumeBtn');
+    const permWrap = $('permWrap'), permSelect = $('permSelect');
+    const workspaceBtn = $('workspaceBtn'), workspaceName = $('workspaceName'), workspaceModal = $('workspaceModal');
+    let workspacePath = '', browsePath = '', browseParent = null;
     let sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
-    let running = false, abortController = null;
-    const toolCards = new Map();
+    let running = false, abortController = null, paused = false, stopRequested = false;
+    let pendingApprovalId = null;
+    let permissionMode = 'interactive';
+    const toolCards = new Map(), approvalCards = new Map();
     const TOOL_KINDS = {
       bash: {label: 'bash 调用', prompt: '$'},
       read: {label: 'read 调用', prompt: '📄'},
+      write: {label: 'write 调用', prompt: '✎'},
+      todo: {label: 'todo 调用', prompt: '☑'},
     };
 
-
     // --- LangGraph topology panel ---------------------------------------
-    const NODE_LABEL = { __start__: 'START', __end__: 'END', agent: 'agent · 模型决策', tools: 'tools · 执行工具', limit: 'limit · 步数上限' };
+    const NODE_LABEL = {
+      __start__: 'START',
+      __end__: 'END',
+      agent: 'agent · 模型决策',
+      approve: 'approve · 人工审批',
+      tools: 'tools · 执行工具',
+      limit: 'limit · 步数上限',
+    };
+    const NODE_WIDTH = {
+      __start__: 46, __end__: 36, agent: 52, approve: 54, tools: 48, limit: 44,
+    };
     const nodeEls = new Map(), edgeEls = [];
+    let currentNode = null, prevNode = '__start__';
     let stepCount = 0, maxSteps = 0, toolCount = 0;
 
     async function loadGraph() {
       let spec;
       try { spec = await (await fetch('/api/graph')).json(); } catch { return; }
-      const ids = spec.nodes.map(function (n) { return n.id; });
+      if (!spec || !spec.nodes || !spec.nodes.length) return;
+      const ids = spec.nodes.map(n => n.id);
+
+      // Layered layout: depth-first from START, nodes of the same depth share a row.
       const depth = new Map(), order = [];
       function walk(id, d) {
         if (depth.has(id)) return;
         depth.set(id, d); order.push(id);
-        spec.edges.filter(function (e) { return e.source === id; }).forEach(function (e) { walk(e.target, d + 20); });
+        spec.edges.filter(e => e.source === id).forEach(e => walk(e.target, d + 20));
       }
-      walk(ids.indexOf('__start__') >= 0 ? '__start__' : ids[0], 0);
-      ids.forEach(function (id) { walk(id, 0); });
+      walk(ids.includes('__start__') ? '__start__' : ids[0], 0);
+      ids.forEach(id => walk(id, 0));
       const layers = [];
-      order.forEach(function (id) { const d = Math.floor(depth.get(id) / 20); (layers[d] = layers[d] || []).push(id); });
-      const W = 288, ROW = 60, NW = 62, NH = 28;
+      order.forEach(id => { const d = Math.floor(depth.get(id) / 20); (layers[d] = layers[d] || []).push(id); });
+
+      const W = 288, ROW = 62, NH = 28;
       const pos = new Map();
-      layers.forEach(function (row, d) {
-        row.forEach(function (id, i) {
-          pos.set(id, { x: (W / (row.length + 1)) * (i + 1) - NW / 2, y: 14 + d * ROW, d: d });
+      layers.forEach((row, d) => {
+        row.forEach((id, i) => {
+          const nw = NODE_WIDTH[id] || 62;
+          pos.set(id, { x: (W / (row.length + 1)) * (i + 1) - nw / 2, y: 14 + d * ROW, d, w: nw });
         });
       });
       const H = 22 + layers.length * ROW;
@@ -166,24 +291,24 @@
         for (const key in attrs) el.setAttribute(key, attrs[key]);
         return el;
       }
-      const svg = make('svg', { viewBox: '0 0 ' + W + ' ' + H });
-      spec.edges.forEach(function (e) {
+      const svg = make('svg', { viewBox: '0 0 ' + W + ' ' + H, width: '100%' });
+      spec.edges.forEach(e => {
         const a = pos.get(e.source), b = pos.get(e.target);
         if (!a || !b) return;
-        const x1 = a.x + NW / 2, y1 = a.y + NH, x2 = b.x + NW / 2, y2 = b.y;
+        const x1 = a.x + a.w / 2, y1 = a.y + NH, x2 = b.x + b.w / 2, y2 = b.y;
         const d = b.d > a.d
-          ? 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + 20) + ', ' + x2 + ' ' + (y2 - 20) + ', ' + x2 + ' ' + y2
-          : 'M ' + x1 + ' ' + y1 + ' C ' + W + ' ' + (y1 + 12) + ', ' + W + ' ' + (y2 - 12) + ', ' + x2 + ' ' + y2;
-        const path = make('path', { d: d, class: 'gedge' + (e.conditional ? ' cond' : '') });
+          ? 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + 22) + ', ' + x2 + ' ' + (y2 - 22) + ', ' + x2 + ' ' + y2
+          : 'M ' + x1 + ' ' + y1 + ' C ' + W + ' ' + (y1 + 10) + ', ' + W + ' ' + (y2 - 10) + ', ' + x2 + ' ' + y2;
+        const path = make('path', { d, class: 'gedge' + (e.conditional ? ' cond' : '') });
         svg.appendChild(path);
-        edgeEls.push({ path: path, source: e.source });
+        edgeEls.push({ path, source: e.source, target: e.target });
       });
-      order.forEach(function (id) {
+      order.forEach(id => {
         const p = pos.get(id);
         const g = make('g', { class: 'gnode', transform: 'translate(' + p.x + ', ' + p.y + ')' });
-        g.appendChild(make('rect', { width: NW, height: NH, rx: 8 }));
-        const text = make('text', { x: NW / 2, y: NH / 2 + 4, 'text-anchor': 'middle' });
-        text.textContent = (NODE_LABEL[id] || id).split(String.fromCharCode(32, 183, 32))[0];
+        g.appendChild(make('rect', { width: p.w, height: NH, rx: 8 }));
+        const text = make('text', { x: p.w / 2, y: NH / 2 + 4, 'text-anchor': 'middle' });
+        text.textContent = id;
         g.appendChild(text);
         svg.appendChild(g);
         nodeEls.set(id, g);
@@ -193,8 +318,11 @@
     }
 
     function markNode(id) {
-      nodeEls.forEach(function (g, key) { g.classList.toggle('active', key === id); });
-      edgeEls.forEach(function (e) { e.path.classList.toggle('active', e.source === id); });
+      if (id === currentNode) return;
+      edgeEls.forEach(e => e.path.classList.toggle('active', e.source === prevNode && e.target === id));
+      nodeEls.forEach((g, key) => g.classList.toggle('active', key === id));
+      currentNode = id;
+      prevNode = id || '__start__';
       $('curNode').textContent = (id && (NODE_LABEL[id] || id)) || '—';
     }
 
@@ -213,9 +341,37 @@
 
     function resetPanel() {
       stepCount = 0; toolCount = 0;
-      markNode(null); updateStats();
+      currentNode = undefined; prevNode = '__start__';
+      markNode(null);
+      updateStats();
     }
 
+    function renderTodos(todos) {
+      const box = $('todos');
+      todos = Array.isArray(todos) ? todos : [];
+      const marks = {pending: '○', in_progress: '◐', completed: '✓'};
+      if (!todos.length) {
+        box.innerHTML = '<div class="todo-empty">暂无任务</div>';
+        $('todoProgress').textContent = '';
+        return;
+      }
+      box.innerHTML = '';
+      todos.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'todo-item ' + (item.status || 'pending');
+        const mark = document.createElement('span');
+        mark.className = 'mark';
+        mark.textContent = marks[item.status] || '○';
+        const text = document.createElement('span');
+        text.textContent = item.content;
+        row.appendChild(mark); row.appendChild(text);
+        box.appendChild(row);
+      });
+      const done = todos.filter(t => t.status === 'completed').length;
+      $('todoProgress').textContent = done + '/' + todos.length;
+    }
+
+    // --- Chat stream -----------------------------------------------------
     const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     function md(text) {
       const blocks = String(text).split(/```/);
@@ -229,37 +385,178 @@
 
     fetch('/api/health').then(r => r.json()).then(info => {
       $('model').textContent = info.model;
-      $('cwd').textContent = info.cwd;
-      $('cwd').title = info.cwd;
+      setWorkspaceDisplay(info.cwd || '');
       $('keyDot').className = 'dot' + (info.has_api_key ? ' ok' : '');
-      maxSteps = info.max_steps ? info.max_steps : 0; updateStats();
+      maxSteps = info.max_steps || 0; updateStats();
       $('keyText').textContent = info.has_api_key ? 'DeepSeek 已连接' : '未设置 DEEPSEEK_API_KEY';
     }).catch(() => { $('keyText').textContent = '服务状态未知'; });
+
+    // --- Workspace picker -------------------------------------------------
+    function pathLabel(path) {
+      const raw = String(path || '');
+      const trimmed = raw.replace(/[\\/]+$/, '');
+      if (!trimmed) return raw || '—';
+      const parts = trimmed.split(/[\\/]/);
+      return parts[parts.length - 1] || trimmed;
+    }
+
+    function setWorkspaceDisplay(path) {
+      workspacePath = path || '';
+      workspaceName.textContent = pathLabel(workspacePath);
+      workspaceBtn.title = '工作目录：' + workspacePath + '\n点击切换目录';
+    }
+
+    function showWsError(text) { $('wsError').textContent = text || ''; }
+
+    async function browseWorkspace(path) {
+      showWsError('');
+      try {
+        const resp = await fetch('/api/workspace/list?path=' + encodeURIComponent(path || ''));
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        browsePath = data.path;
+        browseParent = data.parent;
+        $('wsCurrentPath').textContent = browsePath;
+        $('wsPathInput').value = browsePath;
+        $('wsUpBtn').disabled = !browseParent;
+        const list = $('wsList');
+        list.innerHTML = '';
+        if (!data.dirs.length) {
+          const empty = document.createElement('div');
+          empty.className = 'ws-empty';
+          empty.textContent = '此目录下没有子目录';
+          list.appendChild(empty);
+          return;
+        }
+        data.dirs.forEach(dir => {
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.className = 'ws-item';
+          const icon = document.createElement('span');
+          icon.className = 'folder';
+          icon.textContent = '📁';
+          const name = document.createElement('span');
+          name.textContent = dir.name;
+          item.appendChild(icon); item.appendChild(name);
+          item.onclick = () => browseWorkspace(dir.path);
+          list.appendChild(item);
+        });
+      } catch (err) {
+        showWsError(err.message || String(err));
+      }
+    }
+
+    async function openWorkspaceModal() {
+      workspaceModal.hidden = false;
+      showWsError('');
+      await browseWorkspace(workspacePath || '');
+      $('wsPathInput').focus();
+    }
+
+    function closeWorkspaceModal() { workspaceModal.hidden = true; }
+
+    async function selectWorkspace() {
+      if (!browsePath) return;
+      showWsError('');
+      try {
+        const resp = await fetch('/api/workspace', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({session_id: sessionId, path: browsePath})
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        setWorkspaceDisplay(data.workspace);
+        closeWorkspaceModal();
+        addNotice('工作目录已切换为：' + data.workspace);
+      } catch (err) {
+        showWsError(err.message || String(err));
+      }
+    }
 
     loadGraph();
 
     function setRunning(value) {
       running = value;
+      stopRequested = false;
+      sendBtn.disabled = false;
       sendBtn.textContent = value ? '停止' : '发送';
       sendBtn.className = 'send' + (value ? ' stop' : '');
       input.disabled = false;
     }
 
-    async function send(text) {
-      text = text.trim();
-      if (!text || running) return;
-      input.value = '';
-      input.style.height = 'auto';
-      const u = document.createElement('div');
-      u.className = 'row user'; u.textContent = text; add(u);
-      toolCards.clear();
-      resetPanel();
+    function addNotice(text) {
+      const e = document.createElement('div'); e.className = 'row notice'; e.textContent = text; add(e);
+    }
+
+    function paintPermission() {
+      permSelect.value = permissionMode;
+      permWrap.classList.toggle('mode-interactive', permissionMode === 'interactive');
+      permWrap.classList.toggle('mode-full', permissionMode === 'full');
+    }
+
+    async function changePermission(mode) {
+      if (mode === permissionMode) return;
+      const previous = permissionMode;
+      permissionMode = mode;
+      paintPermission();
+      try {
+        const resp = await fetch('/api/permission', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({session_id: sessionId, mode})
+        });
+        if (!resp.ok) {
+          const detail = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${detail}`);
+        }
+      } catch (err) {
+        permissionMode = previous;
+        paintPermission();
+        addNotice('切换权限模式失败：' + err.message);
+        return;
+      }
+      addNotice(
+        mode === 'full'
+          ? '已切换为放飞模式：bash / write 将自动执行'
+          : '已切换为交互模式：bash / write 执行前需要人工审批'
+      );
+      if (mode === 'full' && pendingApprovalId && !running) {
+        await submitApproval(pendingApprovalId, true);
+      }
+    }
+
+    function toolArgText(name, args) {
+      args = args || {};
+      if (name === 'bash') return args.cmd ?? JSON.stringify(args);
+      if (name === 'read') {
+        let argText = args.path ?? JSON.stringify(args);
+        if (args.offset != null) argText += `  (offset=${args.offset}`;
+        if (args.limit != null) argText += `${args.offset != null ? ', ' : '  ('}limit=${args.limit}`;
+        if (args.offset != null || args.limit != null) argText += ')';
+        return argText;
+      }
+      if (name === 'write') return (args.path ?? JSON.stringify(args)) + `  (${String(args.content ?? '').length} chars)`;
+      if (name === 'todo') return `${(args.todos || []).length} 项任务`;
+      return JSON.stringify(args);
+    }
+
+    async function submitApproval(id, approved) {
+      if (running) return;
+      const card = approvalCards.get(id);
+      if (!card) return;
+      pendingApprovalId = null;
+      card.status.textContent = approved ? '✓ 已批准（等待执行）' : '✗ 已拒绝';
+      card.status.className = 'status ' + (approved ? 'done' : 'denied');
+      card.buttons.forEach(b => b.disabled = true);
       setRunning(true);
+      await streamEvents('/api/approve', {session_id: sessionId, approved});
+    }
+
+    async function streamEvents(url, body) {
       abortController = new AbortController();
       try {
-        const resp = await fetch('/api/chat', {
+        const resp = await fetch(url, {
           method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({message: text, session_id: sessionId}), signal: abortController.signal
+          body: JSON.stringify(body), signal: abortController.signal
         });
         if (!resp.ok) {
           const detail = await resp.text();
@@ -278,18 +575,105 @@
         if (err.name !== 'AbortError') {
           const e = document.createElement('div'); e.className = 'row error'; e.textContent = '请求失败：' + err.message; add(e);
         } else {
-          const e = document.createElement('div'); e.className = 'row notice'; e.textContent = '已停止当前页面接收（后台命令可能仍会执行完毕）'; add(e);
+          addNotice('已停止当前页面接收（后台任务可能仍在运行）');
         }
       } finally {
         setRunning(false); input.focus();
       }
     }
 
+    async function requestStop() {
+      if (!running || stopRequested) return;
+      stopRequested = true;
+      sendBtn.disabled = true;
+      sendBtn.textContent = '停止中…';
+      try {
+        await fetch('/api/stop', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({session_id: sessionId})
+        });
+      } catch {}
+    }
+
+    async function send(text) {
+      text = text.trim();
+      if (!text || running) return;
+      if (pendingApprovalId) { addNotice('存在待审批的工具调用，请先允许或拒绝'); return; }
+      if (paused) { addNotice('存在已暂停的任务，请先点击「继续」恢复，或清空会话'); return; }
+      input.value = '';
+      input.style.height = 'auto';
+      resumeBtn.hidden = true;
+      paused = false;
+      const u = document.createElement('div');
+      u.className = 'row user'; u.textContent = text; add(u);
+      toolCards.clear();
+      approvalCards.clear();
+      pendingApprovalId = null;
+      resetPanel();
+      setRunning(true);
+      await streamEvents('/api/chat', {message: text, session_id: sessionId});
+    }
+
+    async function resumeRun() {
+      if (running || !paused) return;
+      paused = false;
+      resumeBtn.hidden = true;
+      addNotice('从 checkpoint 恢复执行…');
+      setRunning(true);
+      await streamEvents('/api/resume', {session_id: sessionId});
+    }
+
     function handleEvent(ev) {
-      if (ev.type === 'meta') { sessionId = ev.session_id; return; }
+      if (ev.type === 'meta') {
+        sessionId = ev.session_id;
+        if (ev.permission_mode && ev.permission_mode !== permissionMode) {
+          permissionMode = ev.permission_mode;
+          paintPermission();
+        }
+        if (ev.workspace) setWorkspaceDisplay(ev.workspace);
+        return;
+      }
       if (ev.type === 'node') {
         markNode(ev.node);
-        if (ev.node === 'agent') { stepCount = ev.step ? ev.step : stepCount; updateStats(); }
+        if (ev.step != null) { stepCount = ev.step; updateStats(); }
+        return;
+      }
+      if (ev.type === 'stopped') {
+        if (ev.paused) {
+          paused = true;
+          resumeBtn.hidden = false;
+          addNotice('已暂停：状态已保存到 checkpoint，点击「继续」从断点恢复');
+        } else {
+          addNotice('已停止（当前回合已完成）');
+        }
+        return;
+      }
+      if (ev.type === 'done') { if (!paused && !pendingApprovalId) markNode('__end__'); return; }
+      if (ev.type === 'todos') { renderTodos(ev.todos); return; }
+      if (ev.type === 'approval_request') {
+        markNode('approve');
+        pendingApprovalId = ev.id;
+        const existing = approvalCards.get(ev.id);
+        if (existing) {
+          existing.status.textContent = '待审批';
+          existing.status.className = 'status';
+          existing.buttons.forEach(b => b.disabled = false);
+          return;
+        }
+        const name = ev.name || 'tool';
+        const args = ev.args || {};
+        const kind = TOOL_KINDS[name] || {label: `${name} 调用`, prompt: '⏺'};
+        const el = document.createElement('div');
+        el.className = 'row tool approval';
+        const fileContent = name === 'write'
+          ? `<pre class="term approval-content">${esc(args.content ?? '')}</pre>` : '';
+        el.innerHTML = `<div class="tool-head"><span class="tool-name">⚠ ${esc(name)} · 需要人工审批</span><span class="status">待审批</span></div><div class="cmd">${esc(kind.prompt)} ${esc(toolArgText(name, args))}</div>${fileContent}<div class="approval-actions"><button type="button" class="approve">✓ 允许执行</button><button type="button" class="reject">✗ 拒绝</button></div>`;
+        add(el);
+        const status = el.querySelector('.status');
+        const buttons = Array.from(el.querySelectorAll('.approval-actions button'));
+        buttons[0].onclick = () => submitApproval(ev.id, true);
+        buttons[1].onclick = () => submitApproval(ev.id, false);
+        approvalCards.set(ev.id, {el, status, buttons, name, args});
         return;
       }
       if (ev.type === 'assistant') {
@@ -298,18 +682,13 @@
         el.innerHTML = `<div class="label">✦ AI 返回</div><div class="ai-body">${md(ev.content)}</div>`;
         add(el);
       } else if (ev.type === 'tool_start') {
+        const ac = approvalCards.get(ev.id);
+        if (ac) { ac.status.textContent = '✓ 已批准'; ac.status.className = 'status done'; }
         toolCount += 1; updateStats(); markNode('tools');
         const el = document.createElement('div'); el.className = 'row tool';
         const name = ev.name || 'tool';
         const kind = TOOL_KINDS[name] || {label: `${name} 调用`, prompt: '⏺'};
-        let argText;
-        if (name === 'bash') argText = ev.args?.cmd ?? JSON.stringify(ev.args);
-        else if (name === 'read') {
-          argText = ev.args?.path ?? JSON.stringify(ev.args);
-          if (ev.args?.offset != null) argText += `  (offset=${ev.args.offset}`;
-          if (ev.args?.limit != null) argText += `${ev.args?.offset != null ? ', ' : '  ('}limit=${ev.args.limit}`;
-          if (ev.args?.offset != null || ev.args?.limit != null) argText += ')';
-        } else argText = JSON.stringify(ev.args);
+        const argText = toolArgText(name, ev.args);
         const termCls = name === 'read' ? 'term read' : 'term';
         el.innerHTML = `<div class="tool-head"><span class="tool-name">⏺ ${esc(name)} · ${esc(kind.label)}</span><span class="status">● 执行中</span></div><div class="cmd">${esc(kind.prompt)} ${esc(argText)}</div><pre class="${termCls}"></pre><details><summary>完整工具返回值</summary><pre></pre></details>`;
         add(el);
@@ -319,7 +698,11 @@
         if (t) { t.text += ev.data; t.output.textContent = t.text; scrollBottom(); }
       } else if (ev.type === 'tool_end') {
         const t = toolCards.get(ev.id);
-        if (t) { t.status.textContent = '✓ 已完成'; t.status.className = 'status done'; t.full.textContent = ev.result; if (!t.text) t.output.textContent = t.kind === 'read' ? ev.result : '(无标准输出)'; }
+        if (t) { t.status.textContent = '✓ 已完成'; t.status.className = 'status done'; t.full.textContent = ev.result; if (!t.text) t.output.textContent = t.kind === 'read' || t.kind === 'write' ? ev.result : '(无标准输出)'; }
+      } else if (ev.type === 'tool_rejected') {
+        const ac = approvalCards.get(ev.id);
+        if (ac) { ac.status.textContent = '✗ 已拒绝'; ac.status.className = 'status denied'; }
+        addNotice(`已拒绝 ${ev.name || 'tool'} 调用，模型将继续处理`);
       } else if (ev.type === 'error') {
         const e = document.createElement('div'); e.className = 'row error'; e.textContent = 'Agent 错误：' + ev.content; add(e);
       } else if (ev.type === 'notice') {
@@ -329,18 +712,53 @@
 
     $('form').addEventListener('submit', e => {
       e.preventDefault();
-      if (running) { abortController?.abort(); return; }
+      if (running) { requestStop(); return; }
       send(input.value);
+    });
+    resumeBtn.onclick = resumeRun;
+    permSelect.onchange = () => changePermission(permSelect.value);
+    paintPermission();
+    workspaceBtn.onclick = openWorkspaceModal;
+    $('wsClose').onclick = closeWorkspaceModal;
+    $('wsCancelBtn').onclick = closeWorkspaceModal;
+    $('wsSelectBtn').onclick = selectWorkspace;
+    $('wsUpBtn').onclick = () => { if (browseParent) browseWorkspace(browseParent); };
+    $('wsPathForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const p = $('wsPathInput').value.trim();
+      if (p) browseWorkspace(p);
+    });
+    workspaceModal.addEventListener('click', e => { if (e.target === workspaceModal) closeWorkspaceModal(); });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !workspaceModal.hidden) closeWorkspaceModal();
     });
     input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); } });
     input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; });
     document.querySelectorAll('.chip').forEach(b => b.onclick = () => send(b.dataset.prompt));
     $('clearBtn').onclick = async () => {
       if (running) abortController?.abort();
+      const previousWorkspace = workspacePath;
+      paused = false;
+      pendingApprovalId = null;
+      resumeBtn.hidden = true;
+      permissionMode = 'interactive';
+      paintPermission();
       try { await fetch('/api/reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({session_id: sessionId})}); } catch {}
       sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+      toolCards.clear(); approvalCards.clear();
+      renderTodos([]);
       resetPanel();
       stream.innerHTML = `<div class="welcome" id="welcome"><h1>会话已清空</h1><div>开始一个新的 Agent 任务吧</div></div>`;
+      if (previousWorkspace) {
+        try {
+          const resp = await fetch('/api/workspace', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({session_id: sessionId, path: previousWorkspace})
+          });
+          const data = await resp.json();
+          if (resp.ok && data.ok) setWorkspaceDisplay(data.workspace);
+        } catch {}
+      }
       input.focus();
     };
   </script>

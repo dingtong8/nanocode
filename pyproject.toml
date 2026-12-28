@@ -1,7 +1,7 @@
 [project]
-name = 'nanocode'
+name = 'loopwrightLGH'
 version = '0.1.0'
-description = '极简编码 Agent + FastAPI/HTML Web 界面（LangGraph 编排）'
+description = 'loopwrightLGH — 极简编码 Agent harness + FastAPI/HTML Web 界面（LangGraph 编排）'
 readme = 'README.md'
 authors = [
     { name = 'dingtong8', email = '2676799689@qq.com' },
