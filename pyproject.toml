@@ -1,21 +1,18 @@
 [project]
-name = "nanocode"
-version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
+name = 'nanocode'
+version = '0.1.0'
+description = '极简编码 Agent + FastAPI/HTML Web 界面（LangGraph 编排）'
+readme = 'README.md'
 authors = [
-    { name = "dingtong8", email = "2676799689@qq.com" }
+    { name = 'dingtong8', email = '2676799689@qq.com' },
 ]
-requires-python = ">=3.12"
+requires-python = '>=3.12'
 dependencies = [
-    "fastapi>=0.110,<1.0",
-    "langgraph>=1.3.6",
-    "uvicorn>=0.27,<1.0",
+    'fastapi>=0.110,<1.0',
+    'langchain-core>=1.0,<2.0',
+    'langgraph>=1.3.6',
+    'uvicorn>=0.27,<1.0',
 ]
 
-[project.scripts]
-nanocode = "nanocode:main"
-
-[build-system]
-requires = ["uv_build>=0.12.14,<0.13.0"]
-build-backend = "uv_build"
+[tool.uv]
+package = false

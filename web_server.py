@@ -52,6 +52,9 @@ def agent_worker(message, session, events):
     """Run one turn through the LangGraph agent, forwarding hooks as UI events."""
     hooks = {
         "on_assistant": lambda text: events.put({"type": "assistant", "content": text}),
+        "on_node": lambda node, payload: events.put(
+            {"type": "node", "node": node, "step": payload.get("steps")}
+        ),
         "on_tool_start": lambda name, args, call_id: events.put(
             {"type": "tool_start", "id": call_id, "name": name, "args": args}
         ),
@@ -65,7 +68,7 @@ def agent_worker(message, session, events):
     }
     try:
         with session.lock:
-            session.messages = nanocode.run_turn(
+            session.messages = nanocode.run_turn_stream(
                 [*session.messages, HumanMessage(message)], hooks
             )
     except Exception as err:
@@ -90,6 +93,13 @@ def health():
         "has_api_key": bool(nanocode.API_KEY),
         "max_steps": nanocode.MAX_AGENT_STEPS,
     }
+
+
+@app.get("/api/graph")
+def graph():
+    """Expose the compiled LangGraph topology for the UI panel."""
+    return nanocode.graph_spec()
+
 
 
 @app.post("/api/reset")

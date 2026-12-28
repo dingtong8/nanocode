@@ -59,7 +59,24 @@
     .send { border: 0; border-radius: 9px; padding: 8px 16px; font-weight: 700; background: var(--cyan); color: #062c2a; min-width: 76px; }
     .send.stop { background: var(--red); color: #3b0707; }
     .hint { max-width: 920px; margin: 6px auto 0; color: #68778d; font-size: 11px; display: flex; justify-content: space-between; }
-    @media (max-width: 640px) { header { padding: 10px 14px; } .meta .cwd { display: none; } .user { max-width: 92%; } main { padding: 18px 12px; } }
+    .workspace { flex: 1; display: flex; min-height: 0; }
+    main { min-width: 0; }
+    aside { width: 320px; flex: none; border-left: 1px solid var(--border); background: rgba(17,22,32,.62); padding: 18px 16px; overflow-y: auto; display: none; }
+    aside.show { display: block; }
+    .panel-title { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700; margin-bottom: 12px; }
+    .gnode rect { fill: #131a27; stroke: var(--border); }
+    .gnode text { fill: var(--muted); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .gnode.active rect { fill: rgba(94,234,212,.16); stroke: var(--cyan); }
+    .gnode.active text { fill: var(--cyan); }
+    .gedge { fill: none; stroke: #2d3a4f; stroke-width: 1.4; }
+    .gedge.cond { stroke-dasharray: 4 3; }
+    .gedge.active { stroke: var(--cyan); }
+    .gstat { color: var(--muted); font-size: 12px; margin-top: 10px; }
+    .gstat div { display: flex; justify-content: space-between; padding: 3px 0; }
+    .gstat b { color: var(--cyan); font-family: ui-monospace, monospace; font-weight: 600; }
+    .step { display: flex; align-items: center; gap: 8px; color: #5b6b80; font: 11px ui-monospace, Menlo, monospace; margin: 0 0 14px; }
+    .step::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+@media (max-width: 640px) { header { padding: 10px 14px; } .meta .cwd { display: none; } .user { max-width: 92%; } main { padding: 18px 12px; } aside { display: none !important; } }
   </style>
 </head>
 <body>
@@ -72,6 +89,7 @@
     </div>
   </header>
 
+  <div class="workspace">
   <main id="main"><div class="stream" id="stream">
     <div class="welcome" id="welcome">
       <h1>观察 Agent 的思考与工具调用</h1>
@@ -83,6 +101,17 @@
       </div>
     </div>
   </div></main>
+
+  <aside id="side">
+    <div class="panel-title">LangGraph 状态图</div>
+    <div id="graph"></div>
+    <div class="gstat">
+      <div><span>当前节点</span><b id="curNode">—</b></div>
+      <div><span>步数</span><b id="stepInfo">0 / —</b></div>
+      <div><span>工具调用</span><b id="toolCount">0</b></div>
+    </div>
+  </aside>
+  </div>
 
   <footer>
     <form class="composer" id="form">
@@ -103,6 +132,90 @@
       read: {label: 'read 调用', prompt: '📄'},
     };
 
+
+    // --- LangGraph topology panel ---------------------------------------
+    const NODE_LABEL = { __start__: 'START', __end__: 'END', agent: 'agent · 模型决策', tools: 'tools · 执行工具', limit: 'limit · 步数上限' };
+    const nodeEls = new Map(), edgeEls = [];
+    let stepCount = 0, maxSteps = 0, toolCount = 0;
+
+    async function loadGraph() {
+      let spec;
+      try { spec = await (await fetch('/api/graph')).json(); } catch { return; }
+      const ids = spec.nodes.map(function (n) { return n.id; });
+      const depth = new Map(), order = [];
+      function walk(id, d) {
+        if (depth.has(id)) return;
+        depth.set(id, d); order.push(id);
+        spec.edges.filter(function (e) { return e.source === id; }).forEach(function (e) { walk(e.target, d + 20); });
+      }
+      walk(ids.indexOf('__start__') >= 0 ? '__start__' : ids[0], 0);
+      ids.forEach(function (id) { walk(id, 0); });
+      const layers = [];
+      order.forEach(function (id) { const d = Math.floor(depth.get(id) / 20); (layers[d] = layers[d] || []).push(id); });
+      const W = 288, ROW = 60, NW = 62, NH = 28;
+      const pos = new Map();
+      layers.forEach(function (row, d) {
+        row.forEach(function (id, i) {
+          pos.set(id, { x: (W / (row.length + 1)) * (i + 1) - NW / 2, y: 14 + d * ROW, d: d });
+        });
+      });
+      const H = 22 + layers.length * ROW;
+      const NS = 'http://www.w3.org/2000/svg';
+      function make(tag, attrs) {
+        const el = document.createElementNS(NS, tag);
+        for (const key in attrs) el.setAttribute(key, attrs[key]);
+        return el;
+      }
+      const svg = make('svg', { viewBox: '0 0 ' + W + ' ' + H });
+      spec.edges.forEach(function (e) {
+        const a = pos.get(e.source), b = pos.get(e.target);
+        if (!a || !b) return;
+        const x1 = a.x + NW / 2, y1 = a.y + NH, x2 = b.x + NW / 2, y2 = b.y;
+        const d = b.d > a.d
+          ? 'M ' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + 20) + ', ' + x2 + ' ' + (y2 - 20) + ', ' + x2 + ' ' + y2
+          : 'M ' + x1 + ' ' + y1 + ' C ' + W + ' ' + (y1 + 12) + ', ' + W + ' ' + (y2 - 12) + ', ' + x2 + ' ' + y2;
+        const path = make('path', { d: d, class: 'gedge' + (e.conditional ? ' cond' : '') });
+        svg.appendChild(path);
+        edgeEls.push({ path: path, source: e.source });
+      });
+      order.forEach(function (id) {
+        const p = pos.get(id);
+        const g = make('g', { class: 'gnode', transform: 'translate(' + p.x + ', ' + p.y + ')' });
+        g.appendChild(make('rect', { width: NW, height: NH, rx: 8 }));
+        const text = make('text', { x: NW / 2, y: NH / 2 + 4, 'text-anchor': 'middle' });
+        text.textContent = (NODE_LABEL[id] || id).split(String.fromCharCode(32, 183, 32))[0];
+        g.appendChild(text);
+        svg.appendChild(g);
+        nodeEls.set(id, g);
+      });
+      $('graph').appendChild(svg);
+      $('side').classList.add('show');
+    }
+
+    function markNode(id) {
+      nodeEls.forEach(function (g, key) { g.classList.toggle('active', key === id); });
+      edgeEls.forEach(function (e) { e.path.classList.toggle('active', e.source === id); });
+      $('curNode').textContent = (id && (NODE_LABEL[id] || id)) || '—';
+    }
+
+    function stepMarker(n) {
+      $('welcome')?.remove();
+      const el = document.createElement('div');
+      el.className = 'step';
+      el.textContent = '第 ' + n + ' 步';
+      stream.appendChild(el); scrollBottom();
+    }
+
+    function updateStats() {
+      $('stepInfo').textContent = stepCount + ' / ' + (maxSteps || '—');
+      $('toolCount').textContent = String(toolCount);
+    }
+
+    function resetPanel() {
+      stepCount = 0; toolCount = 0;
+      markNode(null); updateStats();
+    }
+
     const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     function md(text) {
       const blocks = String(text).split(/```/);
@@ -119,8 +232,11 @@
       $('cwd').textContent = info.cwd;
       $('cwd').title = info.cwd;
       $('keyDot').className = 'dot' + (info.has_api_key ? ' ok' : '');
+      maxSteps = info.max_steps ? info.max_steps : 0; updateStats();
       $('keyText').textContent = info.has_api_key ? 'DeepSeek 已连接' : '未设置 DEEPSEEK_API_KEY';
     }).catch(() => { $('keyText').textContent = '服务状态未知'; });
+
+    loadGraph();
 
     function setRunning(value) {
       running = value;
@@ -137,6 +253,7 @@
       const u = document.createElement('div');
       u.className = 'row user'; u.textContent = text; add(u);
       toolCards.clear();
+      resetPanel();
       setRunning(true);
       abortController = new AbortController();
       try {
@@ -170,11 +287,18 @@
 
     function handleEvent(ev) {
       if (ev.type === 'meta') { sessionId = ev.session_id; return; }
+      if (ev.type === 'node') {
+        markNode(ev.node);
+        if (ev.node === 'agent') { stepCount = ev.step ? ev.step : stepCount; updateStats(); }
+        return;
+      }
       if (ev.type === 'assistant') {
+        stepCount += 1; stepMarker(stepCount); updateStats();
         const el = document.createElement('div'); el.className = 'row ai';
         el.innerHTML = `<div class="label">✦ AI 返回</div><div class="ai-body">${md(ev.content)}</div>`;
         add(el);
       } else if (ev.type === 'tool_start') {
+        toolCount += 1; updateStats(); markNode('tools');
         const el = document.createElement('div'); el.className = 'row tool';
         const name = ev.name || 'tool';
         const kind = TOOL_KINDS[name] || {label: `${name} 调用`, prompt: '⏺'};
@@ -215,6 +339,7 @@
       if (running) abortController?.abort();
       try { await fetch('/api/reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({session_id: sessionId})}); } catch {}
       sessionId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+      resetPanel();
       stream.innerHTML = `<div class="welcome" id="welcome"><h1>会话已清空</h1><div>开始一个新的 Agent 任务吧</div></div>`;
       input.focus();
     };

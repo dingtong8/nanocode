@@ -25,7 +25,13 @@ MODEL = os.environ.get("MODEL", "deepseek-flash")
 
 # ANSI colors
 RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
-BLUE, CYAN, GREEN, RED, YELLOW = "\033[34m", "\033[36m", "\033[32m", "\033[31m", "\033[33m"
+BLUE, CYAN, GREEN, RED, YELLOW = (
+    "\033[34m",
+    "\033[36m",
+    "\033[32m",
+    "\033[31m",
+    "\033[33m",
+)
 
 MAX_AGENT_STEPS = 20
 
@@ -221,7 +227,9 @@ def tools_node(state, config: RunnableConfig):
         result = run_tool(
             call["name"],
             call["args"],
-            on_output=lambda line, cid=call_id: emit(config, "on_tool_output", cid, line),
+            on_output=lambda line, cid=call_id: emit(
+                config, "on_tool_output", cid, line
+            ),
         )
         emit(config, "on_tool_end", call_id, result)
         results.append(ToolMessage(content=result, tool_call_id=call_id))
@@ -234,7 +242,9 @@ def limit_node(state, config: RunnableConfig):
     pending = getattr(state["messages"][-1], "tool_calls", None) or []
     return {
         "messages": [
-            ToolMessage(content="(skipped: step limit reached)", tool_call_id=call["id"])
+            ToolMessage(
+                content="(skipped: step limit reached)", tool_call_id=call["id"]
+            )
             for call in pending
         ]
     }
@@ -255,7 +265,9 @@ def build_graph():
     graph.add_node("tools", tools_node)
     graph.add_node("limit", limit_node)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", route, {"tools": "tools", "limit": "limit", END: END})
+    graph.add_conditional_edges(
+        "agent", route, {"tools": "tools", "limit": "limit", END: END}
+    )
     graph.add_edge("tools", "agent")
     graph.add_edge("limit", END)
     return graph.compile()
@@ -273,6 +285,43 @@ def run_turn(messages, hooks=None, system_prompt=None):
         }
     }
     return GRAPH.invoke({"messages": list(messages), "steps": 0}, config)["messages"]
+
+
+def graph_spec():
+    """Describe the compiled graph so a UI can draw it."""
+    graph = GRAPH.get_graph()
+    return {
+        "nodes": [{"id": node_id} for node_id in graph.nodes],
+        "edges": [
+            {
+                "source": edge.source,
+                "target": edge.target,
+                "conditional": bool(getattr(edge, "conditional", False)),
+            }
+            for edge in graph.edges
+        ],
+    }
+
+
+def run_turn_stream(messages, hooks=None, system_prompt=None):
+    """Same as run_turn, but reports every finished node through on_node."""
+    config = {
+        "configurable": {
+            **(hooks or {}),
+            "system_prompt": system_prompt or default_system_prompt(),
+        }
+    }
+    history = list(messages)
+    stream = GRAPH.stream(
+        {"messages": list(messages), "steps": 0}, config, stream_mode="updates"
+    )
+    for update in stream:
+        for node, payload in update.items():
+            emit(config, "on_node", node, payload)
+            if payload and payload.get("messages"):
+                history = add_messages(history, payload["messages"])
+    return history
+
 
 
 # --- CLI ------------------------------------------------------------------
