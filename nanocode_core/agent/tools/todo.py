@@ -44,7 +44,12 @@ def todo(todos: list[dict[str, str]]) -> str:
         todos: Full replacement task list; each item is
             {"content": str, "status": "pending" | "in_progress" | "completed"}
     """
-    return format_todos(normalize_todos(todos))
+    try:
+        normalized = normalize_todos(todos)
+    except ValueError as err:
+        # 明确的错误信息直接返回给模型(而不是抛异常),便于它自我修正后重试
+        return f"error: invalid todo list: {err}"
+    return format_todos(normalized)
 
 
 # evolved-p2-ok
