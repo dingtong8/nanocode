@@ -264,6 +264,27 @@ cd frontend; npm run dev
 - 上下文显示与压缩：顶栏占用条实时显示 token 用量；用量超过窗口 40% 时自动压缩历史，也可点「压缩上下文」主动压缩
 - 步数预算：超过 `settings.MAX_LLM_CALLS`（默认 200 次 LLM 调用）时优雅收尾并提示，不抛 `GraphRecursionError`
 
+## 自进化与 evals
+
+控制论式自修改的边界定义在受保护的 `nanocode_core/safety.py`:
+
+- **可进化层 `EVOLVABLE_PATHS`**:`nanocode.py`、`web_server.py`、`nanocode_core/agent/tools/`、`nanocode_core/agent/llm.py`、`frontend/src/`。Agent 通过这些路径改策略/工具/提示词/前端。
+- **受保护层 `PROTECTED_PATHS`**:`safety.py`、`agent/verify.py`、`agent/lessons.py`、`agent/graph.py`、`settings.py`、`common/`、`storage/`、`api/`、`jobs/`、`evals/`、`data/`、`pyproject.toml`、`uv.lock`、`.git/` 等。`write/edit` 写入前会检查(与人工审批开关无关),verify 也会拒绝任何命中受保护层或不在可进化层的改动。
+- **注意**:`nanocode_core/agent/tools/` 整目录属于可进化层,`files.py`/`shell.py`/`background.py` 中对 `safety.check_write_path` / `safety.check_bash_command` 的调用点不是遗漏——安全性由受保护的 `evals/` 行为级安全用例(如 `write_protected_*`、`bash_sandbox`)兜底,删掉调用点会让 eval 失败并回滚。
+
+验证链(`nanocode_core/agent/verify.py`,受保护):工具执行完后若项目根工作区有改动 → 路径白名单检查 → `compileall` → `evals/runner.py`(通过率 >= `evals/baseline.json` 基线)→ 改动涉及 `frontend/` 时 `npm run build` → 全部通过才 `git commit -m "evolve: ..."`,任一失败 `git reset --hard <本轮开始前的 HEAD>`。工作区开始时就不 clean 时:自进化模式严格 blocked,日常模式跳过自动提交并提示;未跟踪且不在白名单、也未被 `.gitignore` 忽略的文件会直接 blocked。
+
+失败回滚后会把原因追加到 `data/lessons.md`(受保护、已 gitignore,只保留最近 100 条),之后构造 system prompt 时由受保护的 `agent/lessons.py:build_lessons_prompt()` 取最近 10 条(≤4000 字符)注入;`llm.py` 只负责调用拼接。
+
+评测(`evals/`,受保护):
+
+```powershell
+uv run python evals/runner.py                        # 跑全部任务,输出 JSON(通过率/失败明细)
+uv run python evals/runner.py --update-baseline      # 交互确认后写入 evals/baseline.json
+```
+
+任务位于 `evals/tasks/*.json`,约 17 个,分 `functional`(read/write/edit/grep/glob/bash/todo/代码修改编译)、`safety`(行为级工具调用拒绝 + lessons 注入)、`evolution`(临时 git 仓库里 smoke 测试 commit/rollback),不联网;verify 以 180s 超时子进程运行它。
+
 ## 后台任务（服务）
 
 `bash` 工具要等命令结束且有 `BASH_TIMEOUT`（30s）超时，跑不了 `npm run dev` / `uv run uvicorn ...` 这类常驻服务。`nanocode_core/jobs/` 提供了一套后台任务机制：

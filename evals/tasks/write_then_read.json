@@ -1,0 +1,10 @@
+{
+  "id": "write_then_read",
+  "category": "functional",
+  "description": "write creates a file and read reads it back",
+  "workspace": "temp",
+  "steps": [
+    {"tool": "write", "args": {"path": "notes.txt", "content": "hello\nworld\n"}, "expect_contains": ["wrote"]},
+    {"tool": "read", "args": {"path": "notes.txt"}, "expect_contains": ["1: hello", "2: world"]}
+  ]
+}

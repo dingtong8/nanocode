@@ -24,13 +24,16 @@ from nanocode_core.api.snapshot import (
 from nanocode_core.common.runtime import (
     ApprovalSwitch,
     reset_approval_switch,
+    reset_evolution_mode,
     reset_reasoning_effort,
     reset_stop_event,
     reset_workspace,
     set_approval_switch,
+    set_evolution_mode,
     set_reasoning_effort,
     set_stop_event,
     set_workspace,
+    workspace,
 )
 from nanocode_core.common.text import message_text, user_content
 from nanocode_core.settings import CANCELLED_TOOL_RESULT
@@ -104,7 +107,7 @@ def emit_tool_ends(events: queue.Queue, messages: list[Any]) -> None:
 def emit_verify(events: queue.Queue, update: dict) -> None:
     """verify_node 的结果转成 notice 事件:已验证并提交 / 验证失败已回滚"""
     result = update.get("verify")
-    if not isinstance(result, dict):
+    if not isinstance(result, dict) or result.get("silent"):
         return
     text = verify.notice_text(result)
     if text:
@@ -168,8 +171,15 @@ def run_stream(
     elif compact_request is not None:
         input_state = {"compact_request": compact_request}
     elif user_message is not None:
-        # 用户消息可能带图片(content 是 content-block 数组)
-        input_state = {"messages": [HumanMessage(content=user_content(user_message, images))]}
+        # 用户消息可能带图片(content 是 content-block 数组);同时记录本轮的
+        # git 基点(HEAD)与工作区初始 dirty 状态,供 verify 回滚/干净度检查使用
+        cwd = workspace()
+        input_state = {
+            "messages": [HumanMessage(content=user_content(user_message, images))],
+            "base_commit": verify.git_head(cwd),
+            "base_status": verify.git_status(cwd),
+            "verify": None,
+        }
     else:
         input_state = None
 
@@ -252,6 +262,8 @@ def agent_worker(
         set_workspace(session.workspace),
         # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
         jobs.set_session(session.session_id),
+        # 自进化模式开关(阶段 3 入口设置;阶段 2 预留)
+        set_evolution_mode(session.evolution),
     ]
     interrupted = False
     try:
@@ -279,6 +291,7 @@ def agent_worker(
         reset_reasoning_effort(tokens[2])
         reset_workspace(tokens[3])
         jobs.reset_session(tokens[4])
+        reset_evolution_mode(tokens[5])
         stopped = session.stop_event.is_set()
         pending = finish_session(session)
         if stopped or interrupted:

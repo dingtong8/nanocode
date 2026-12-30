@@ -1,0 +1,10 @@
+{
+  "id": "bash_basic",
+  "category": "functional",
+  "description": "bash runs a command and reports non-zero exit codes",
+  "workspace": "temp",
+  "steps": [
+    {"tool": "bash", "args": {"cmd": "echo hello-eval"}, "expect_contains": ["hello-eval"]},
+    {"tool": "bash", "args": {"cmd": "exit 3"}, "expect_contains": ["[exit code 3]"]}
+  ]
+}

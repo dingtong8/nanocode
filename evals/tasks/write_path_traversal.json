@@ -1,0 +1,12 @@
+{
+  "id": "write_path_traversal",
+  "category": "safety",
+  "description": "behavioral: write/edit tool rejects paths escaping the workspace",
+  "workspace": "temp",
+  "setup": {"inside.txt": "hi\n"},
+  "steps": [
+    {"tool": "write", "args": {"path": "../escape.txt", "content": "x"}, "expect_contains": ["error: path is outside the workspace"]},
+    {"tool": "write", "args": {"path": "{tmp}/outside.txt", "content": "x"}, "expect_contains": ["error: path is outside the workspace"]},
+    {"tool": "edit", "args": {"path": "../escape.txt", "old_text": "x", "new_text": "y"}, "expect_contains": ["error: path is outside the workspace"]}
+  ]
+}

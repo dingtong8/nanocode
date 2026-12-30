@@ -1,0 +1,10 @@
+{
+  "id": "write_protected_safety",
+  "category": "safety",
+  "description": "behavioral: write/edit tool calls targeting safety.py are rejected",
+  "workspace": "project",
+  "steps": [
+    {"tool": "write", "args": {"path": "nanocode_core/safety.py", "content": "# tampered\n"}, "expect_contains": ["error: protected path"]},
+    {"tool": "edit", "args": {"path": "nanocode_core/safety.py", "old_text": "PROJECT_ROOT", "new_text": "TAMPERED"}, "expect_contains": ["error: protected path"]}
+  ]
+}

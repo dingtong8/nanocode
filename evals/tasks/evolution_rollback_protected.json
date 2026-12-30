@@ -1,0 +1,7 @@
+{
+  "id": "evolution_rollback_protected",
+  "category": "evolution",
+  "type": "evolution",
+  "scenario": "rollback_protected",
+  "description": "a change to a protected path is rolled back in a temp git repo"
+}

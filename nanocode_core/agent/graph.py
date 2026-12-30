@@ -14,12 +14,17 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
-from nanocode_core.agent import verify
+from nanocode_core.agent import lessons, verify
 from nanocode_core.agent.compact import compact_node, needs_compaction
 from nanocode_core.agent.history import pending_tool_call
 from nanocode_core.agent.llm import llm_call
 from nanocode_core.agent.tools import tools, tools_by_name
-from nanocode_core.common.runtime import is_approval_required, is_cancelled, workspace
+from nanocode_core.common.runtime import (
+    evolution_mode,
+    is_approval_required,
+    is_cancelled,
+    workspace,
+)
 from nanocode_core.settings import (
     APPROVAL_TOOLS,
     CANCELLED_TOOL_RESULT,
@@ -42,6 +47,7 @@ class MessagesState(TypedDict):
     compact_request: dict | None  # 手动压缩请求,{"focus": str};None 表示没有
     compaction: dict | None  # 最近一次压缩的信息(tokens/条数/是否手动),给 UI 用
     base_commit: str  # 本轮开始前的 git HEAD(verify 回滚的基点)
+    base_status: str  # 本轮开始前的工作区 git status(判断本轮是否从 clean 开始)
     verify: dict | None  # 最近一次 verify_node 的结果(status/changed/reason...)
 
 
@@ -117,14 +123,32 @@ def tool_node(state: dict):
 def verify_node(state: dict):
     """负反馈闭环:本轮工具执行完后检查工作区改动。
 
-    无改动直接回模型;有改动则 compileall,通过自动 commit,失败回滚到
-    base_commit(base_commit 在 llm_call 收到新用户消息时记录)。验证逻辑本身在
-    受保护的 verify.py 里。
+    无改动直接回模型;有改动则 compileall + evals + 条件式前端 build,通过自动
+    commit,失败回滚到 base_commit 并把失败原因写入 lessons.md。base_commit /
+    base_status 由受保护的入口层(worker/cli)在新一轮开始时记录;验证逻辑本身
+    在受保护的 verify.py 里。
     """
-    result = verify.run_verify(state.get("base_commit") or "", workspace())
+    result = verify.run_verify(
+        state.get("base_commit") or "",
+        workspace(),
+        base_status=state.get("base_status") or "",
+        strict=evolution_mode(),
+    )
+    # 同一轮里重复的 skipped/blocked(例如非项目工作区每次工具后都跳过)只提示一次
+    previous = state.get("verify")
+    if (
+        isinstance(previous, dict)
+        and result.get("status") in ("skipped", "blocked")
+        and previous.get("status") == result.get("status")
+        and previous.get("reason") == result.get("reason")
+    ):
+        result["silent"] = True
+
     update: dict = {"verify": result}
+    if result.get("status") == "rolled_back":
+        lessons.record_failure(result)
     note = verify.feedback(result)
-    if note:
+    if note and not result.get("silent"):
         # SystemMessage:模型能看到验证结论,前端历史还原不会把它当成助手发言
         update["messages"] = [SystemMessage(content=note)]
     return update

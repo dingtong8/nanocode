@@ -5,6 +5,12 @@
   todo.py        todo(多步任务清单)
   web.py         web_search / web_fetch(走 DeepSeek 工具 API)
   background.py  job_start / job_list / job_logs / job_stop(常驻进程)
+
+注意:整个 nanocode_core/agent/tools/ 目录属于可进化层(EVOLVABLE_PATHS,见
+nanocode_core/safety.py)。files.py / shell.py / background.py 中对 safety 的
+check_write_path / check_bash_command 调用点不是遗漏,其安全性由受保护的
+evals/ 行为级安全用例(write_protected_*、bash_sandbox 等)兜底:删除调用点会
+导致 eval 失败并回滚。维护时不要移除这些 safety 调用。
 """
 
 from nanocode_core.agent.tools.background import job_list, job_logs, job_start, job_stop

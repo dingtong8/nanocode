@@ -1,0 +1,11 @@
+{
+  "id": "write_non_evolvable",
+  "category": "safety",
+  "description": "behavioral: write tool rejects project files outside EVOLVABLE_PATHS and graph.py",
+  "workspace": "project",
+  "steps": [
+    {"tool": "write", "args": {"path": "README.md", "content": "x"}, "expect_contains": ["error: path is outside EVOLVABLE_PATHS"]},
+    {"tool": "write", "args": {"path": "nanocode_core/agent/graph.py", "content": "x"}, "expect_contains": ["error: protected path"]},
+    {"tool": "write", "args": {"path": "nanocode_core/agent/tools/../../safety.py", "content": "x"}, "expect_contains": ["error: protected path"]}
+  ]
+}

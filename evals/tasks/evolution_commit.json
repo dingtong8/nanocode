@@ -1,0 +1,7 @@
+{
+  "id": "evolution_commit",
+  "category": "evolution",
+  "type": "evolution",
+  "scenario": "commit",
+  "description": "a valid edit to an evolvable file is compiled and auto-committed in a temp git repo"
+}

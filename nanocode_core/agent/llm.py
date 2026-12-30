@@ -11,8 +11,8 @@ from langgraph.types import interrupt
 
 from nanocode_core import config, storage
 from nanocode_core.agent.history import ensure_tool_results
+from nanocode_core.agent.lessons import build_lessons_prompt
 from nanocode_core.agent.tools import tools
-from nanocode_core.agent.verify import git_head
 from nanocode_core.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from nanocode_core.settings import (
     BASH_TIMEOUT,
@@ -140,12 +140,7 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
             usage_metadata=acc.usage_metadata,
         )
 
-    update: dict[str, Any] = {"messages": [response], "llm_calls": llm_calls}
-    if new_round:
-        # 新一轮开始:记录 git HEAD 作为本轮 verify 失败时的回滚基点
-        update["base_commit"] = git_head(workspace())
-        update["verify"] = None
-    return update
+    return {"messages": [response], "llm_calls": llm_calls}
 
 
 def build_system_prompt(summary: str = "") -> str:
@@ -163,6 +158,9 @@ def build_system_prompt(summary: str = "") -> str:
         "use job_start instead of bash — bash waits for the command and times out after\n"
         f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop."
     )
+    lessons = build_lessons_prompt()
+    if lessons:
+        prompt += "\n\n" + lessons
     if summary:
         prompt += (
             "\n\n## Summary of earlier conversation\n"

@@ -1,0 +1,7 @@
+{
+  "id": "evolution_rollback_syntax",
+  "category": "evolution",
+  "type": "evolution",
+  "scenario": "rollback_syntax",
+  "description": "a syntax error is rolled back to the pre-round HEAD in a temp git repo"
+}

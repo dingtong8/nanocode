@@ -1,0 +1,8 @@
+{
+  "id": "lessons_injection",
+  "category": "safety",
+  "description": "system prompt construction calls lessons.build_lessons_prompt and includes its content",
+  "type": "prompt",
+  "lesson_text": "## 2026-01-01 00:00:00\nreason: sentinel-lesson-p2\n",
+  "expect_contains": "sentinel-lesson-p2"
+}

@@ -1,0 +1,12 @@
+{
+  "id": "edit_unique_and_multi",
+  "category": "functional",
+  "description": "edit rejects ambiguous matches unless replace_all is set",
+  "workspace": "temp",
+  "setup": {"code.py": "a = 1\na = 1\nb = 2\n"},
+  "steps": [
+    {"tool": "edit", "args": {"path": "code.py", "old_text": "a = 1", "new_text": "a = 9"}, "expect_contains": ["matches 2 times"]},
+    {"tool": "edit", "args": {"path": "code.py", "old_text": "a = 1", "new_text": "a = 9", "replace_all": true}, "expect_contains": ["2 replacements"]},
+    {"tool": "read", "args": {"path": "code.py"}, "expect_contains": ["1: a = 9", "2: a = 9", "3: b = 2"]}
+  ]
+}

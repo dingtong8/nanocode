@@ -1,0 +1,11 @@
+{
+  "id": "read_basic",
+  "category": "functional",
+  "description": "read returns line-numbered content and supports offset/limit",
+  "workspace": "temp",
+  "setup": {"sample.txt": "alpha\nbeta\ngamma\ndelta\n"},
+  "steps": [
+    {"tool": "read", "args": {"path": "sample.txt"}, "expect_contains": ["1: alpha", "4: delta"]},
+    {"tool": "read", "args": {"path": "sample.txt", "offset": 2, "limit": 2}, "expect_contains": ["2: beta", "3: gamma"], "expect_not_contains": ["1: alpha", "4: delta"]}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "todo_format",
+  "category": "functional",
+  "description": "todo renders pending/in_progress/completed marks and progress",
+  "workspace": "temp",
+  "steps": [
+    {
+      "tool": "todo",
+      "args": {
+        "todos": [
+          {"content": "write tests", "status": "completed"},
+          {"content": "implement feature", "status": "in_progress"},
+          {"content": "review", "status": "pending"}
+        ]
+      },
+      "expect_contains": ["[x] write tests", "[~] implement feature", "[ ] review", "(1/3 completed)"]
+    }
+  ]
+}

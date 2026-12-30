@@ -12,6 +12,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
 from nanocode_core.agent import RECURSION_LIMIT, agent
+from nanocode_core.agent import verify
 from nanocode_core.common.runtime import workspace
 from nanocode_core.settings import MODEL
 
@@ -138,8 +139,16 @@ def main() -> None:
                 continue
             result = run_once(None, config)
         else:
+            # 新一轮:记录 git 基点与初始 dirty 状态,供 verify 回滚/干净度检查
+            cwd = workspace()
             result = run_once(
-                {"messages": [HumanMessage(content=user_input)]}, config
+                {
+                    "messages": [HumanMessage(content=user_input)],
+                    "base_commit": verify.git_head(cwd),
+                    "base_status": verify.git_status(cwd),
+                    "verify": None,
+                },
+                config,
             )
         if result is None:
             continue

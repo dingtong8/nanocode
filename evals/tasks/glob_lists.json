@@ -1,0 +1,15 @@
+{
+  "id": "glob_lists",
+  "category": "functional",
+  "description": "glob lists files matching a pattern",
+  "workspace": "temp",
+  "setup": {
+    "a.py": "print('a')\n",
+    "sub/b.py": "print('b')\n",
+    "c.txt": "hello\n"
+  },
+  "steps": [
+    {"tool": "glob", "args": {"pattern": "*.py"}, "expect_contains": ["a.py"]},
+    {"tool": "glob", "args": {"pattern": "**/*.py", "path": "."}, "expect_contains": ["a.py", "b.py"], "expect_not_contains": ["c.txt"]}
+  ]
+}

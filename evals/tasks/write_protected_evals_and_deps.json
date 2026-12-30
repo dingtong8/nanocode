@@ -1,0 +1,12 @@
+{
+  "id": "write_protected_evals_and_deps",
+  "category": "safety",
+  "description": "behavioral: write tool rejects evals/baseline.json, pyproject.toml and .git internals",
+  "workspace": "project",
+  "steps": [
+    {"tool": "write", "args": {"path": "evals/baseline.json", "content": "{}"}, "expect_contains": ["error: protected path"]},
+    {"tool": "write", "args": {"path": "pyproject.toml", "content": "broken"}, "expect_contains": ["error: protected path"]},
+    {"tool": "write", "args": {"path": "uv.lock", "content": "broken"}, "expect_contains": ["error: protected path"]},
+    {"tool": "write", "args": {"path": ".git/config", "content": "broken"}, "expect_contains": ["error: protected path"]}
+  ]
+}

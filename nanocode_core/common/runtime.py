@@ -45,6 +45,12 @@ _workspace: contextvars.ContextVar[str] = contextvars.ContextVar(
     "nanocode_workspace", default=""
 )
 
+# 自进化模式开关(阶段 3 Web 入口设置):开启后 verify 对工作区干净度严格阻断,
+# bash 走安全命令白名单。阶段 2 先只预留开关与严格/宽松分支。
+_evolution_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "nanocode_evolution_mode", default=False
+)
+
 
 # ------------------------------------------------------------- 停止信号
 def set_stop_event(event: threading.Event | None):
@@ -104,6 +110,20 @@ def reset_workspace(token) -> None:
 def workspace() -> str:
     """当前工具/提示词使用的目录,没设置时回落到进程启动目录。"""
     return _workspace.get() or DEFAULT_CWD
+
+
+# ------------------------------------------------------------- 自进化模式
+def set_evolution_mode(enabled: bool):
+    return _evolution_mode.set(bool(enabled))
+
+
+def reset_evolution_mode(token) -> None:
+    _evolution_mode.reset(token)
+
+
+def evolution_mode() -> bool:
+    """当前运行是否处于自进化模式(阶段 3 预留)。"""
+    return _evolution_mode.get()
 
 
 def resolve_workspace(path: str | None) -> tuple[str, str]:

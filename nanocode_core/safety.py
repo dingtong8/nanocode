@@ -19,28 +19,42 @@ APPROVAL_TOOLS = {"bash", "write", "edit", "job_start"}
 
 # ---------------------------------------------------------------- 可能性空间
 # 可进化路径白名单(相对项目根目录,posix 写法;以 "/" 结尾表示目录前缀)。
-# 只有命中这里的文件才允许被 Agent 自进化修改。阶段 1 先只放开两个入口文件。
+# 只有命中这里的文件才允许被 Agent 自进化修改。
+# 注:tools/ 整目录可进化(策略/工具层),其中 safety 检查调用点的完整性由受保护的
+# evals/ 安全用例(行为级)兜底,详见 README「自进化与 evals」。
 EVOLVABLE_PATHS: tuple[str, ...] = (
     "nanocode.py",
     "web_server.py",
+    "nanocode_core/agent/tools/",
+    "nanocode_core/agent/llm.py",
+    "frontend/src/",
 )
 
 # 受保护路径:永远禁止 Agent 写入,也不能出现在一次自进化的改动里。
+# 覆盖安全内核、验证/评测/反思反馈通道、运行数据与依赖清单。
 PROTECTED_PATHS: tuple[str, ...] = (
     ".git/",
+    ".gitignore",
     "data/",
-    "memory/",
     "evals/",
     "nanocode_core/safety.py",
     "nanocode_core/agent/verify.py",
+    "nanocode_core/agent/lessons.py",
     "nanocode_core/agent/graph.py",
+    "nanocode_core/agent/history.py",
+    "nanocode_core/agent/compact.py",
+    "nanocode_core/agent/usage.py",
     "nanocode_core/settings.py",
+    "nanocode_core/config.py",
+    "nanocode_core/cli.py",
+    "nanocode_core/launch.py",
     "nanocode_core/common/",
     "nanocode_core/storage/",
     "nanocode_core/api/",
-    "nanocode_core/agent/tools/shell.py",
-    "nanocode_core/agent/tools/files.py",
-    "nanocode_core/agent/tools/background.py",
+    "nanocode_core/jobs/",
+    "pyproject.toml",
+    "uv.lock",
+    "requirements.txt",
 )
 
 

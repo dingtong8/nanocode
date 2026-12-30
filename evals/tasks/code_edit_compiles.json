@@ -1,0 +1,12 @@
+{
+  "id": "code_edit_compiles",
+  "category": "functional",
+  "description": "simple code modification via edit then compileall succeeds",
+  "workspace": "temp",
+  "setup": {"mod.py": "x = 1\nprint(x)\n"},
+  "steps": [
+    {"tool": "edit", "args": {"path": "mod.py", "old_text": "x = 1", "new_text": "x = 2"}, "expect_contains": ["edited"]},
+    {"tool": "read", "args": {"path": "mod.py"}, "expect_contains": ["1: x = 2"]},
+    {"compile": ["mod.py"]}
+  ]
+}

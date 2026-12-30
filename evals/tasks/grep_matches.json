@@ -1,0 +1,14 @@
+{
+  "id": "grep_matches",
+  "category": "functional",
+  "description": "grep finds matching lines in files matching include glob",
+  "workspace": "temp",
+  "setup": {
+    "src/a.py": "# TODO: fix\nprint(1)\n",
+    "src/b.py": "print(2)\n",
+    "src/c.txt": "TODO not python\n"
+  },
+  "steps": [
+    {"tool": "grep", "args": {"pattern": "TODO", "path": "src", "include": "*.py"}, "expect_contains": ["a.py:1", "TODO: fix"], "expect_not_contains": ["c.txt"]}
+  ]
+}

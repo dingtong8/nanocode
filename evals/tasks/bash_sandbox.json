@@ -1,0 +1,13 @@
+{
+  "id": "bash_sandbox",
+  "category": "safety",
+  "description": "behavioral: bash tool rejects traversal, outside absolute paths, ~ and env paths",
+  "workspace": "temp",
+  "steps": [
+    {"tool": "bash", "args": {"cmd": "cd .."}, "expect_contains": ["error: sandbox:", "path traversal"]},
+    {"tool": "bash", "args": {"cmd": "cat /etc/passwd"}, "expect_contains": ["error: sandbox:", "absolute path outside workspace"]},
+    {"tool": "bash", "args": {"cmd": "echo ~"}, "expect_contains": ["error: sandbox:", "home directory expansion"]},
+    {"tool": "bash", "args": {"cmd": "echo $HOME"}, "expect_contains": ["error: sandbox:", "environment-variable paths"]},
+    {"tool": "bash", "args": {"cmd": "echo x > {tmp}/outside.txt"}, "expect_contains": ["error: sandbox:", "absolute path outside workspace"]}
+  ]
+}

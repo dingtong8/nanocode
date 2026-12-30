@@ -31,6 +31,8 @@ class Session:
     reasoning_effort: str = storage.DEFAULT_REASONING_EFFORT
     # 工作区(绝对路径;空串 = 用默认工作区),每次运行开始时设置
     workspace: str = ""
+    # 自进化模式(阶段 3 Web 入口设置;阶段 2 预留,默认 False)
+    evolution: bool = False
 
 
 # 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供
