@@ -19,7 +19,8 @@ def normalize_todos(raw) -> list[dict[str, str]]:
         status = item.get("status", "pending")
         if status not in TODO_STATUSES:
             raise ValueError(
-                f"todo #{index} status must be one of {', '.join(TODO_STATUSES)}"
+                f"todo #{index} has invalid status {status!r}; "
+                f"status must be one of {', '.join(TODO_STATUSES)}"
             )
         todos.append({"content": content.strip(), "status": status})
     return todos
