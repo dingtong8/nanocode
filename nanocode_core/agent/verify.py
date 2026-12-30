@@ -194,7 +194,7 @@ def run_verify(
             }
         return {
             "status": "skipped",
-            "reason": "workspace was not clean before this round; auto-commit skipped",
+            "reason": "workspace was not clean before this round; auto-commit skipped (clean it up first)",
         }
 
     # 未跟踪且不在白名单/忽略列表里的文件不静默卷进提交,先让用户清理
