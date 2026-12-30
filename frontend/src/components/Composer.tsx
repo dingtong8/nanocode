@@ -18,6 +18,7 @@ type Props = {
   onRemoveImage: (id: string) => void;
   onSend: () => void;
   onStop: () => void;
+  evolution: boolean;
 };
 
 export function Composer(props: Props) {
@@ -29,6 +30,11 @@ export function Composer(props: Props) {
       onDrop={props.onDrop}
       onDragOver={(e) => e.preventDefault()}
     >
+      {props.evolution && (
+        <div className="evolution-hint">
+          ⚡ 自进化模式已开启：输入一条功能需求，Agent 会修改可进化层代码并自动验证 → 提交 / 回滚（失败即结束本轮）
+        </div>
+      )}
       {props.images.length > 0 && (
         <div className="attachments">
           {props.images.map((image) => (
@@ -60,9 +66,11 @@ export function Composer(props: Props) {
           placeholder={
             props.remoteRunning
               ? "该会话正在后台运行…"
-              : props.images.length > 0
-                ? "给图片补充说明(可留空),Enter 发送"
-                : "输入消息,Enter 发送,Shift+Enter 换行;可粘贴/拖拽图片"
+              : props.evolution
+                ? "输入进化目标（例如「在 xxx.py 末尾加一行注释」），Enter 发送"
+                : props.images.length > 0
+                  ? "给图片补充说明(可留空),Enter 发送"
+                  : "输入消息,Enter 发送,Shift+Enter 换行;可粘贴/拖拽图片"
           }
           rows={2}
           disabled={busy}

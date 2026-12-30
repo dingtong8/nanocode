@@ -25,6 +25,7 @@ from nanocode_core.common.runtime import (
     is_cancelled,
     workspace,
 )
+from nanocode_core.safety import check_evolution_bash_command
 from nanocode_core.settings import (
     APPROVAL_TOOLS,
     CANCELLED_TOOL_RESULT,
@@ -71,6 +72,27 @@ def tool_node(state: dict):
         return {"messages": []}
 
     name = tool_call["name"]
+
+    # 自进化模式:白名单外的 bash 与后台任务直接拒绝(不进入审批流程;即使
+    # shell.py/background.py 里的调用点被改掉,这里仍会兜底拦截)。
+    if evolution_mode():
+        if name == "bash":
+            blocked = check_evolution_bash_command(str(tool_call["args"].get("cmd") or ""))
+            if blocked:
+                return {
+                    "messages": [
+                        ToolMessage(content=f"error: {blocked}", tool_call_id=tool_call["id"])
+                    ]
+                }
+        elif name == "job_start":
+            return {
+                "messages": [
+                    ToolMessage(
+                        content="error: evolution mode does not allow background jobs",
+                        tool_call_id=tool_call["id"],
+                    )
+                ]
+            }
 
     # 人工审批闸门:开关打开时,bash / write / edit 必须经用户批准才执行。
     # 这个 interrupt 调用位置固定,只有「本次运行是否开启审批」决定要不要弹窗
@@ -147,11 +169,37 @@ def verify_node(state: dict):
     update: dict = {"verify": result}
     if result.get("status") == "rolled_back":
         lessons.record_failure(result)
+    # evolution failure ends the turn; user decides next step.
+    # 自进化模式是一次单闭环:verify 失败回滚(或被阻断)后直接给出一条不带
+    # tool_calls 的 AIMessage,after_verify 检测到后自然走 END,本轮不再回到
+    # 模型自动重试;非自进化模式仍回 agent,由模型决定下一步。
+    if evolution_mode() and result.get("status") in ("rolled_back", "blocked"):
+        update["messages"] = [AIMessage(content=_evolution_failure_text(result))]
+        return update
     note = verify.feedback(result)
     if note and not result.get("silent"):
         # SystemMessage:模型能看到验证结论,前端历史还原不会把它当成助手发言
         update["messages"] = [SystemMessage(content=note)]
     return update
+
+
+def _evolution_failure_text(result: dict) -> str:
+    """自进化失败时直接结束本轮给用户看的最终消息(含原因与回滚说明)。"""
+    status = result.get("status")
+    if status == "rolled_back":
+        commit = str(result.get("base") or "HEAD")[:7]
+        text = (
+            f"自进化验证失败，本轮修改已全部回滚到 {commit}。\n"
+            f"原因：{result.get('reason') or 'unknown'}"
+        )
+        detail = str(result.get("detail") or "").strip()
+        if detail:
+            text += f"\n{detail}"
+        return text + "\n本轮已结束，未保留任何修改。如需继续，请由你决定是否重新发起进化需求。"
+    return (
+        f"自进化验证被阻断：{result.get('reason') or 'unknown'}。\n"
+        "本轮未提交也未回滚任何修改，本轮已结束。请先清理工作区，再由你决定是否重新发起进化需求。"
+    )
 
 
 def limit_node(state: dict):
@@ -210,8 +258,13 @@ def after_tool_node(
     return "verify_node"
 
 
-def after_verify(state: MessagesState) -> Literal["compact_node", "llm_call"]:
-    """验证完视上下文用量决定压缩或回到模型"""
+def after_verify(state: MessagesState) -> Literal["compact_node", "llm_call", "__end__"]:
+    """验证完:若 verify 直接给出最终 AIMessage(自进化失败即结束)则走 END,
+    否则视上下文用量决定压缩或回到模型"""
+    last = state["messages"][-1]
+    if isinstance(last, AIMessage) and not last.tool_calls:
+        # evolution failure ends the turn; user decides next step.
+        return "__end__"
     # 工具输出往往一次就顶掉几万 token,所以每轮工具执行完都检查一次用量
     if needs_compaction(state):
         return "compact_node"
@@ -239,7 +292,7 @@ def build_graph():
         "tool_node", after_tool_node, ["tool_node", "verify_node"]
     )
     builder.add_conditional_edges(
-        "verify_node", after_verify, ["compact_node", "llm_call"]
+        "verify_node", after_verify, ["compact_node", "llm_call", END]
     )
     builder.add_edge("limit_node", END)
     return builder

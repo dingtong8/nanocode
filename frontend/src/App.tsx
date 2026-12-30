@@ -78,6 +78,9 @@ export default function App() {
           approvalRequired={store.approvalRequired}
           onToggleApproval={() => void sessions.toggleApproval()}
           approvalPending={store.approval !== null}
+          evolution={store.evolution}
+          onToggleEvolution={() => void sessions.toggleEvolution()}
+          evolutionDisabled={store.streaming || store.remoteRunning}
           reasoningEffort={store.reasoningEffort}
           onChangeReasoning={(next) => void sessions.changeReasoning(next)}
           remoteRunning={store.remoteRunning}
@@ -109,6 +112,7 @@ export default function App() {
           onRemoveImage={attachments.removeImage}
           onSend={() => void send()}
           onStop={() => void control.stop()}
+          evolution={store.evolution}
         />
       </div>
 

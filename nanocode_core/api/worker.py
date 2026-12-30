@@ -36,6 +36,7 @@ from nanocode_core.common.runtime import (
     workspace,
 )
 from nanocode_core.common.text import message_text, user_content
+from nanocode_core.safety import PROJECT_ROOT
 from nanocode_core.settings import CANCELLED_TOOL_RESULT
 
 
@@ -222,6 +223,9 @@ def run_stream(
                         emit_context(events, session.session_id)
                     elif node_name == "verify_node":
                         emit_verify(events, update)
+                        # 自进化失败时 verify_node 直接产出最终 AIMessage(无 tool_calls),
+                        # 这里把文本作为 token 发给前端(普通模式只有 SystemMessage,会被忽略)
+                        emit_tool_ends(events, new_messages)
                     elif node_name in ("tool_node", "limit_node"):
                         emit_tool_ends(events, new_messages)
     finally:
@@ -267,9 +271,32 @@ def agent_worker(
     ]
     interrupted = False
     try:
-        interrupted = run_stream(
-            session, events, user_message, compact_request, approval, images
-        )
+        if session.evolution and not verify.is_project_root(workspace()):
+            # 自进化模式要求工作区就是项目根目录;否则拒绝本轮,不跑图
+            events.put(
+                {
+                    "type": "notice",
+                    "status": "blocked",
+                    "level": "warn",
+                    "content": (
+                        "自进化模式要求会话工作区为项目根目录 "
+                        f"({PROJECT_ROOT})，当前工作区为 {workspace()}，本轮已拒绝。"
+                    ),
+                }
+            )
+        else:
+            if session.evolution:
+                events.put(
+                    {
+                        "type": "notice",
+                        "status": "evolution_started",
+                        "level": "info",
+                        "content": "进化中：正在按需求修改可进化层并自动验证…",
+                    }
+                )
+            interrupted = run_stream(
+                session, events, user_message, compact_request, approval, images
+            )
     except GraphRecursionError:
         # 正常不会走到:步数由 settings.MAX_LLM_CALLS 在 limit_node 处优雅收尾
         events.put(

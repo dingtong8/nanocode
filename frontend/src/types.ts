@@ -72,6 +72,8 @@ export type SessionMeta = {
   status: "idle" | "running" | "stopped";
   /** 人工审批开关:true = 执行 bash/write/edit 前需要批准 */
   approval_required: boolean;
+  /** 自进化模式:true = 用户消息作为进化目标,自动修改→验证→提交/回滚 */
+  evolution: boolean;
   /** 思考强度(none = 关闭思考) */
   reasoning_effort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 用默认工作区) */

@@ -6,6 +6,7 @@ import {
   fetchSession,
   saveWorkspace,
   setApprovalMode,
+  setEvolutionMode,
   setReasoningEffort,
   stopRun,
 } from "../api";
@@ -37,6 +38,7 @@ export function useSessions(
     store.setRemoteRunning(false);
     store.setApproval(null);
     store.setApprovalRequired(NEW_SESSION_APPROVAL);
+    store.setEvolution(false);
     store.setReasoning(NEW_SESSION_EFFORT);
     // 工作区不重置:新会话开在当前工作区里(侧栏按工作区归拢会话)
     clearImages();
@@ -136,6 +138,23 @@ export function useSessions(
     }
   };
 
+  /** 切换自进化模式开关(会话级,与人工审批独立;新会话随 /api/chat 带上) */
+  const toggleEvolution = async () => {
+    const id = store.sessionIdRef.current;
+    const next = !store.evolution;
+    if (!id) {
+      store.setEvolution(next);
+      return;
+    }
+    store.setEvolution(next); // 乐观更新,失败再回滚
+    try {
+      await setEvolutionMode(id, next);
+    } catch (err) {
+      store.setEvolution(!next);
+      store.setBanner(`切换自进化模式失败: ${(err as Error).message}`);
+    }
+  };
+
   /** 切换思考强度:会话级,下一轮生效(新会话随 /api/chat 带上) */
   const changeReasoning = async (next: ReasoningEffort) => {
     const id = store.sessionIdRef.current;
@@ -158,6 +177,7 @@ export function useSessions(
     showWorkspace,
     setShowWorkspace,
     toggleApproval,
+    toggleEvolution,
     changeReasoning,
   };
 }

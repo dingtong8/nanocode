@@ -15,7 +15,7 @@ from nanocode_core.storage.db import (
 _lock = threading.Lock()
 _COLUMNS = (
     "session_id, title, created_at, updated_at, status, approval_required, "
-    "reasoning_effort, workspace"
+    "reasoning_effort, workspace, evolution"
 )
 
 
@@ -88,6 +88,11 @@ def set_workspace(session_id: str, workspace: str) -> None:
     _update(session_id, "workspace", workspace)
 
 
+def set_evolution(session_id: str, enabled: bool) -> None:
+    """设置会话的自进化模式开关。会话不存在时忽略。"""
+    _update(session_id, "evolution", int(bool(enabled)))
+
+
 def _update(session_id: str, column: str, value) -> None:
     with _lock, _conn:
         _conn.execute(
@@ -113,9 +118,10 @@ def get_session(session_id: str) -> dict | None:
 
 
 def _session_dict(row: sqlite3.Row) -> dict:
-    """sessions 行转字典:approval_required 在库里是 0/1,对外给 bool。"""
+    """sessions 行转字典:approval_required / evolution 在库里是 0/1,对外给 bool。"""
     data = dict(row)
     data["approval_required"] = bool(data.get("approval_required"))
+    data["evolution"] = bool(data.get("evolution"))
     return data
 
 

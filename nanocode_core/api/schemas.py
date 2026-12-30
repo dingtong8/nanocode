@@ -38,6 +38,8 @@ class ChatRequest(BaseModel):
     images: list[str] = Field(default_factory=list)
     # 工作区目录(可空):空串 = 默认工作区,不给 = 沿用会话当前值
     workspace: str | None = None
+    # 自进化模式(可空):新会话首条消息一起带上;已有会话也可由 /api/evolution 切换
+    evolution: bool | None = None
 
 
 class SessionRequest(BaseModel):
@@ -58,6 +60,11 @@ class ApproveRequest(BaseModel):
 class ApprovalModeRequest(BaseModel):
     session_id: str = Field(default="", max_length=100)
     enabled: bool = False  # True = 执行 bash/write/edit 前需要人工审批
+
+
+class EvolutionRequest(BaseModel):
+    session_id: str = Field(default="", max_length=100)
+    evolution: bool = False  # True = 开启自进化模式(单次闭环/严格验证/bash 白名单)
 
 
 class ReasoningEffortRequest(BaseModel):

@@ -21,6 +21,9 @@ type Props = {
   approvalRequired: boolean;
   onToggleApproval: () => void;
   approvalPending: boolean;
+  evolution: boolean;
+  onToggleEvolution: () => void;
+  evolutionDisabled?: boolean;
   reasoningEffort: ReasoningEffort;
   onChangeReasoning: (effort: ReasoningEffort) => void;
   remoteRunning: boolean;
@@ -83,6 +86,11 @@ export function HeaderBar(props: Props) {
                 ? undefined
                 : "发送第一条消息时会带上当前开关状态"
           }
+        />
+        <EvolutionToggle
+          enabled={props.evolution}
+          onToggle={props.onToggleEvolution}
+          disabled={props.evolutionDisabled}
         />
         <EffortSelect
           value={props.reasoningEffort}
@@ -166,6 +174,35 @@ function ApprovalToggle({
         <span className="approval-toggle-knob" />
       </span>
       <span className="approval-toggle-label">{`人工审批 ${enabled ? "开" : "关"}`}</span>
+    </button>
+  );
+}
+
+/** 自进化模式开关:开启后用户消息作为进化目标,自动修改→验证→提交/回滚(单次闭环) */
+function EvolutionToggle({
+  enabled,
+  onToggle,
+  disabled,
+}: {
+  enabled: boolean;
+  onToggle: () => void;
+  disabled?: boolean;
+}) {
+  const title = enabled
+    ? "自进化模式已开启:消息将作为进化目标,自动修改可进化层并验证/提交或回滚"
+    : "自进化模式已关闭:普通对话模式";
+  return (
+    <button
+      className={`approval-toggle evolution-toggle ${enabled ? "on" : ""}`}
+      onClick={onToggle}
+      disabled={disabled}
+      title={title}
+      aria-pressed={enabled}
+    >
+      <span className="approval-toggle-track">
+        <span className="approval-toggle-knob" />
+      </span>
+      <span className="approval-toggle-label">{`自进化 ${enabled ? "开" : "关"}`}</span>
     </button>
   );
 }

@@ -539,6 +539,26 @@ body {
   color: var(--amber, #d29922);
 }
 
+/* 自进化模式开关(与人工审批同款胶囊,开启时用强调色区分) */
+.evolution-toggle.on {
+  border-color: var(--accent);
+}
+.evolution-toggle.on .approval-toggle-track {
+  background: var(--accent);
+}
+.evolution-toggle.on .approval-toggle-label,
+.evolution-toggle.on:hover:not(:disabled) .approval-toggle-label {
+  color: var(--accent);
+}
+.evolution-hint {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
 /* 思考强度选择(顶栏):与 .context-btn / .approval-toggle 同款胶囊 */
 .effort-select {
   display: inline-flex;

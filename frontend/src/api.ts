@@ -110,6 +110,8 @@ export type ChatPayload = {
   /** 随消息一起发的图片（data URL 列表） */
   images: string[];
   approvalRequired: boolean;
+  /** 自进化模式:消息作为进化目标,单次闭环 */
+  evolution: boolean;
   reasoningEffort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 默认工作区) */
   workspace: string;
@@ -128,6 +130,7 @@ export async function chatStream(
       session_id: payload.sessionId,
       images: payload.images,
       approval_required: payload.approvalRequired,
+      evolution: payload.evolution,
       reasoning_effort: payload.reasoningEffort,
       workspace: payload.workspace,
     },
@@ -229,6 +232,11 @@ export async function listDirs(
 /** 切换会话的人工审批开关(立即生效,本轮也生效) */
 export async function setApprovalMode(sessionId: string, enabled: boolean): Promise<void> {
   await postJson("/api/approval-mode", { session_id: sessionId, enabled });
+}
+
+/** 切换会话的自进化模式(与人工审批开关独立,持久化) */
+export async function setEvolutionMode(sessionId: string, evolution: boolean): Promise<void> {
+  await postJson("/api/evolution", { session_id: sessionId, evolution });
 }
 
 /** 切换会话的思考强度(none/low/high/max,下一轮生效) */

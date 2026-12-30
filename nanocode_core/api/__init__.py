@@ -11,6 +11,7 @@
   worker.py            worker:跑图、把图事件翻成前端协议、收尾释放锁
   routes_chat.py       发消息 / 停止 / 恢复 / 压缩 / 审批(含起 worker 的公共流程)
   routes_sessions.py   会话列表 / 详情 / 删除 + 会话级设置(工作区、思考强度、审批开关)
+  routes_chat.py       发消息 / 停止 / 恢复 / 压缩 / 审批 / 自进化开关(/api/evolution)
   routes_config.py     健康检查、API Key 配置
   routes_jobs.py       后台任务管理
 
@@ -24,7 +25,7 @@
   compacting {"type":"compacting","manual":bool,"focus":str}  # 开始压缩历史
   compaction {"type":"compaction",...}           # 压缩完成(前后 token、保留条数)
   approval_request {"type":"approval_request","id","name","args"}  # 待人工审批
-  notice     {"type":"notice","status":"committed|rolled_back","level","content"}  # 自进化验证结果
+  notice     {"type":"notice","status":"evolution_started|committed|rolled_back|blocked|skipped","level","content"}  # 自进化/验证结果
   stopped    {"type":"stopped","resumable":bool} # 用户停止,状态已保存在 checkpoint
   error      {"type":"error","content"}
   done       {"type":"done"}

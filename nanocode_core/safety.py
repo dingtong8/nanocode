@@ -179,3 +179,59 @@ def check_bash_command(cmd: str, cwd: str | None = None) -> str | None:
             if not _is_within(resolved, root):
                 return f"sandbox: absolute path outside workspace is not allowed: {token}"
     return None
+
+
+# ---------------------------------------------------------------- 自进化模式 bash 白名单
+# 只允许只读/验证类命令自动执行;其余拒绝。自进化模式是自动闭环,不走审批。
+_EVOLUTION_ALLOWED_BASH = (
+    re.compile(r"^git (?:status|diff|log|show|ls-files)(?:\s+[^;&|<>`]*)?$"),
+    re.compile(r"^ls(?:\s+[^;&|<>`]*)?$"),
+    re.compile(r"^pwd$"),
+    re.compile(r"^uv run python -m compileall(?:\s+[^;&|<>`]+)*$"),
+    re.compile(r"^uv run python evals/runner\.py --json$"),
+)
+_EVOLUTION_SHELL_META_RE = re.compile(r"[;&|<>`\r\n]|\$\(")
+_EVOLUTION_INLINE_RE = re.compile(
+    r"(?:^|\s)-(?:c|command|encodedcommand)(?=\s|$)", re.IGNORECASE
+)
+_EVOLUTION_DENIED_PATH_RE = re.compile(r"(?:^|[\s/\\'\"=])data/|(?:^|[\s/\\'\"=])evals/")
+
+
+def check_evolution_bash_command(cmd: str, cwd: str | None = None) -> str | None:
+    """自进化模式的 bash 白名单:只放行只读/验证命令,其余一律拒绝。
+
+    返回错误说明(拒绝执行)或 None(放行)。防绕过规则:
+    - 拒绝 ; && || | > >> < 等连接/重定向符号以及反引号、$(、换行
+    - 拒绝 uv run python -c / pwsh -Command / bash -c 等内联执行
+    - 拒绝命令中出现 data/、evals/ 路径(唯一例外是 evals/runner.py --json),
+      并明确禁止 evals/runner.py --update-baseline / --yes
+    """
+    command = (cmd or "").strip()
+    if not command:
+        return "evolution mode: empty command"
+    if _EVOLUTION_SHELL_META_RE.search(command):
+        return "evolution mode does not allow shell operators or redirection"
+    if re.search(r"(?:^|\s)--(?:update-baseline|yes)(?=\s|$)", command):
+        return "evolution mode does not allow evals/runner.py --update-baseline or --yes"
+    if _EVOLUTION_INLINE_RE.search(command) or re.match(
+        r"^(?:pwsh|powershell|bash|sh|cmd|python|node)(?:\s|$)", command, re.IGNORECASE
+    ):
+        return (
+            "evolution mode does not allow inline execution or arbitrary shells; "
+            "use write/edit for code changes"
+        )
+    runner_only = command == "uv run python evals/runner.py --json"
+    if not runner_only and _EVOLUTION_DENIED_PATH_RE.search(command):
+        return (
+            "evolution mode does not allow data/ or evals/ paths "
+            "(only evals/runner.py --json is allowed)"
+        )
+    if not any(pattern.match(command) for pattern in _EVOLUTION_ALLOWED_BASH):
+        return (
+            "evolution mode only allows whitelisted read-only/verify commands; "
+            "use write/edit for code changes"
+        )
+    if re.search(r"--output|--ext-diff|--upload-pack", command):
+        return "evolution mode: this command option is not allowed"
+    # 白名单命令也继续受工作区路径沙箱约束(..、~、环境变量路径、工作区外绝对路径)
+    return check_bash_command(command, cwd)

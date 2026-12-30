@@ -46,6 +46,8 @@ export type ChatStore = {
   // 会话设置
   approvalRequired: boolean;
   setApprovalRequired: Dispatch<SetStateAction<boolean>>;
+  evolution: boolean;
+  setEvolution: Dispatch<SetStateAction<boolean>>;
   reasoningEffort: ReasoningEffort;
   setReasoning: Dispatch<SetStateAction<ReasoningEffort>>;
   workspace: string;
@@ -78,6 +80,7 @@ export function useChatStore(): ChatStore {
   const [banner, setBanner] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [approvalRequired, setApprovalRequired] = useState(false);
+  const [evolution, setEvolution] = useState(false);
   const [reasoningEffort, setReasoning] = useState<ReasoningEffort>(NEW_SESSION_EFFORT);
   const [workspace, setWorkspacePath] = useState("");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
@@ -108,6 +111,7 @@ export function useChatStore(): ChatStore {
     setSummary(detail.summary ?? "");
     setCompaction(detail.compaction ?? null);
     setApprovalRequired(Boolean(detail.approval_required));
+    setEvolution(Boolean(detail.evolution));
     if (detail.reasoning_effort) setReasoning(detail.reasoning_effort);
     if (detail.workspace) setWorkspacePath(detail.workspace);
   };
@@ -136,7 +140,8 @@ export function useChatStore(): ChatStore {
     approval, setApproval, banner, setBanner,
     context, setContext, summary, setSummary, compaction, setCompaction,
     compacting, setCompacting,
-    approvalRequired, setApprovalRequired, reasoningEffort, setReasoning,
+    approvalRequired, setApprovalRequired, evolution, setEvolution,
+    reasoningEffort, setReasoning,
     workspace, setWorkspacePath, collapsedGroups, setCollapsedGroups,
     sessions, setSessions, refreshSessions,
     input, setInput, abortRef,

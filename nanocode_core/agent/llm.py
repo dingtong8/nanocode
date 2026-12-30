@@ -13,7 +13,12 @@ from nanocode_core import config, storage
 from nanocode_core.agent.history import ensure_tool_results
 from nanocode_core.agent.lessons import build_lessons_prompt
 from nanocode_core.agent.tools import tools
-from nanocode_core.common.runtime import current_reasoning_effort, is_cancelled, workspace
+from nanocode_core.common.runtime import (
+    current_reasoning_effort,
+    evolution_mode,
+    is_cancelled,
+    workspace,
+)
 from nanocode_core.settings import (
     BASH_TIMEOUT,
     DEFAULT_REASONING_EFFORT,
@@ -143,6 +148,32 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     return {"messages": [response], "llm_calls": llm_calls}
 
 
+EVOLUTION_PROMPT = (
+    "\n\n## Self-evolution mode\n"
+    "You are in SELF-EVOLUTION MODE. The user's message is a feature request for this "
+    "project itself. Your goal is to modify this project's EVOLVABLE_PATHS "
+    "(nanocode.py, web_server.py, nanocode_core/agent/tools/, nanocode_core/agent/llm.py, "
+    "frontend/src/) to satisfy the request.\n"
+    "- First use read / grep / glob to understand the existing implementation, then make "
+    "the smallest patch with edit / write.\n"
+    "- Do NOT run git add / commit / reset yourself: verify_node automatically runs "
+    "compileall + evals (and npm run build when frontend/ changed), commits on success, "
+    "or rolls everything back to the round's base commit on failure.\n"
+    "- If verification fails, all changes of this round are rolled back and the turn ends "
+    "immediately with the failure reason; the user decides whether to start another "
+    "evolution. Do not retry in the same turn.\n"
+    "- Only edit files inside EVOLVABLE_PATHS. Never attempt to modify protected paths "
+    "(safety.py, verify.py, lessons.py, graph.py, settings.py, api/, storage/, common/, "
+    "evals/, data/, pyproject.toml, uv.lock, .git/ ...): write/edit rejects them.\n"
+    "- bash in this mode only allows a small read-only/verify whitelist (git status/diff/"
+    "log/show/ls-files, ls, pwd, uv run python -m compileall ..., "
+    "uv run python evals/runner.py --json). No shell redirection or arbitrary commands; "
+    "use write/edit to change files. Other shell commands are rejected, not approved.\n"
+    "- If the user's request is only a question or discussion and needs no code change, "
+    "answer normally without modifying any file."
+)
+
+
 def build_system_prompt(summary: str = "") -> str:
     """系统提示词。有压缩摘要时附在末尾,让模型拿到被压缩掉的历史要点。"""
     prompt = (
@@ -158,6 +189,8 @@ def build_system_prompt(summary: str = "") -> str:
         "use job_start instead of bash — bash waits for the command and times out after\n"
         f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop."
     )
+    if evolution_mode():
+        prompt += EVOLUTION_PROMPT
     lessons = build_lessons_prompt()
     if lessons:
         prompt += "\n\n" + lessons

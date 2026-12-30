@@ -231,6 +231,7 @@ export function useChatRun(
           sessionId: store.sessionIdRef.current,
           images: attached.map((image) => image.url),
           approvalRequired: store.approvalRequired,
+          evolution: store.evolution,
           reasoningEffort: store.reasoningEffort,
           workspace: store.workspace,
         },

@@ -70,10 +70,17 @@ _conn.execute(
         status     TEXT NOT NULL DEFAULT 'idle',
         approval_required INTEGER NOT NULL DEFAULT 0,
         reasoning_effort TEXT NOT NULL DEFAULT 'high',
-        workspace  TEXT NOT NULL DEFAULT ''
+        workspace  TEXT NOT NULL DEFAULT '',
+        evolution  INTEGER NOT NULL DEFAULT 0
     )
     """
 )
+# 旧库迁移:阶段 3 新增的 evolution 列(会话级自进化模式开关)
+_session_columns = {
+    row["name"] for row in _conn.execute("PRAGMA table_info(sessions)").fetchall()
+}
+if "evolution" not in _session_columns:
+    _conn.execute("ALTER TABLE sessions ADD COLUMN evolution INTEGER NOT NULL DEFAULT 0")
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
 )

@@ -285,6 +285,23 @@ uv run python evals/runner.py --update-baseline      # 交互确认后写入 eva
 
 任务位于 `evals/tasks/*.json`,约 17 个,分 `functional`(read/write/edit/grep/glob/bash/todo/代码修改编译)、`safety`(行为级工具调用拒绝 + lessons 注入)、`evolution`(临时 git 仓库里 smoke 测试 commit/rollback),不联网;verify 以 180s 超时子进程运行它。
 
+### 自进化模式（Web 入口）
+
+顶栏的「自进化 开/关」开关（`POST /api/evolution`，`{"session_id","evolution":bool}`，与人工审批开关独立并持久化到 `sessions.evolution`）开启后，输入区的消息会被当作**进化目标**：
+
+- **专用 system prompt**:`agent/llm.py` 在 `evolution_mode()` 为真时追加自进化指令（先读代码→最小 patch→不要手动 git→只改 EVOLVABLE_PATHS→说明白名单 bash→纯讨论不改文件）。
+- **单次闭环，失败即结束**:一次进化只走一遍 `read → edit/write → verify`。验证失败回滚（或被阻断）后，`verify_node` 直接返回一条不带 `tool_calls` 的 `AIMessage`（原因 + 已回滚），`after_verify` 检测到后走 `END`，本轮不再自动重试；用户决定是否发起下一次进化。成功则自动 `git commit -m "evolve: ..."` 后由模型给出简短总结。
+- **严格前置条件**:`Session.workspace` 必须是项目根目录，否则本轮直接拒绝并发 `notice`；本轮开始前工作区不 clean 时 verify 严格 `blocked`（不 commit/reset）并发 `notice`。
+- **bash 白名单**（`safety.check_evolution_bash_command`，仅自进化模式启用，白名单外直接拒绝，不走审批）:
+  - `git status|diff|log|show|ls-files`、`ls`、`pwd`
+  - `uv run python -m compileall ...`
+  - `uv run python evals/runner.py --json`（禁止 `--update-baseline` / `--yes`）
+  - 拒绝 `; & | > >> <`、反引号、`$(`,拒绝 `-c` / `-Command` / `pwsh` / `bash` / `python -c` 等内联执行
+  - 拒绝命令中出现 `data/`、`evals/` 路径（唯一例外是上面的 `evals/runner.py --json`），防止通过 bash 伪造 lessons 或篡改 eval 任务/基线
+  - 白名单命令仍受工作区路径沙箱约束；`job_start` 在自进化模式下直接拒绝
+- **不可修改的边界不变**:`write/edit` 仍由 `check_write_path` 拒绝 `safety.py`、`evals/baseline.json`、`pyproject.toml` 等受保护路径。
+- **前端可观测**:切换后顶栏「自进化 开」高亮、输入区显示「⚡ 自进化模式已开启」提示；事件流复用 NDJSON `notice`（`status`: `evolution_started` / `committed` / `rolled_back` / `blocked`），依次显示「进化中 → 已验证并提交 / 验证失败已回滚 → 本轮结束」。
+
 ## 后台任务（服务）
 
 `bash` 工具要等命令结束且有 `BASH_TIMEOUT`（30s）超时，跑不了 `npm run dev` / `uv run uvicorn ...` 这类常驻服务。`nanocode_core/jobs/` 提供了一套后台任务机制：

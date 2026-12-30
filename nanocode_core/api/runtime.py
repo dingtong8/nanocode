@@ -56,6 +56,7 @@ def get_session(session_id: str) -> tuple[str, Session]:
                     meta.get("reasoning_effort") or storage.DEFAULT_REASONING_EFFORT
                 )
                 session.workspace = str(meta.get("workspace") or "")
+                session.evolution = bool(meta.get("evolution"))
             SESSIONS[session_id] = session
         return session_id, session
 

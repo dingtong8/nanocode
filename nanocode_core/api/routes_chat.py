@@ -12,6 +12,7 @@ from nanocode_core.api.schemas import (
     ApproveRequest,
     ChatRequest,
     CompactRequest,
+    EvolutionRequest,
     SessionRequest,
     validate_images,
 )
@@ -126,6 +127,8 @@ def chat(req: ChatRequest):
                 else storage.DEFAULT_REASONING_EFFORT
             )
         session.workspace = workspace
+        if req.evolution is not None:
+            session.evolution = bool(req.evolution)
         # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
         spawn_worker_locked(
             session, events, message, message=message, images=images or None
@@ -134,12 +137,25 @@ def chat(req: ChatRequest):
         storage.set_approval_required(session_id, session.approval_switch.enabled)
         storage.set_reasoning_effort(session_id, session.reasoning_effort)
         storage.set_workspace(session_id, session.workspace)
+        storage.set_evolution(session_id, session.evolution)
     except Exception as err:
         if session.lock.locked():
             session.lock.release()
         return error_stream(f"{type(err).__name__}: {err}")
     # meta 事件里带上该会话实际使用的工作区
     return stream_response(session_id, events, session.workspace or DEFAULT_CWD)
+
+
+@router.post("/api/evolution")
+def evolution(req: EvolutionRequest):
+    """会话级自进化模式开关:与人工审批开关独立,持久化到 sessions 表。"""
+    session_id = req.session_id.strip()
+    if not session_id or storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    session_id, session = get_session(session_id)
+    session.evolution = bool(req.evolution)
+    storage.set_evolution(session_id, session.evolution)
+    return {"ok": True, "session_id": session_id, "evolution": session.evolution}
 
 
 @router.post("/api/stop")
