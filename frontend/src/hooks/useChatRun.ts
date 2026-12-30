@@ -163,6 +163,10 @@ export function createEventHandler(store: ChatStore, parts: Part[]) {
           void store.refreshSessions();
         }
         break;
+      case "notice":
+        // 自进化验证结果:已验证并提交 / 验证失败已回滚
+        store.setBanner(event.content);
+        break;
       case "error":
         store.setCompacting(false);
         store.setBanner(event.content);

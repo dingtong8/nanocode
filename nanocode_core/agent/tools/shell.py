@@ -9,6 +9,7 @@ from langchain.tools import tool
 from nanocode_core.common.runtime import is_cancelled, workspace
 from nanocode_core.common.text import truncate
 from nanocode_core.jobs import terminate_process
+from nanocode_core.safety import check_bash_command
 from nanocode_core.settings import BASH_TIMEOUT, CANCELLED_TOOL_RESULT
 
 
@@ -21,6 +22,9 @@ def bash(cmd: str) -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    blocked = check_bash_command(cmd)
+    if blocked:
+        return f"error: {blocked}"
     try:
         # start_new_session:让命令及子进程处于独立进程组,停止时可以整组杀掉
         proc = subprocess.Popen(

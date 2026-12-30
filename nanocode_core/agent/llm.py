@@ -12,6 +12,7 @@ from langgraph.types import interrupt
 from nanocode_core import config, storage
 from nanocode_core.agent.history import ensure_tool_results
 from nanocode_core.agent.tools import tools
+from nanocode_core.agent.verify import git_head
 from nanocode_core.common.runtime import current_reasoning_effort, is_cancelled, workspace
 from nanocode_core.settings import (
     BASH_TIMEOUT,
@@ -94,7 +95,8 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     """LLM decides whether to call a tool or not"""
 
     last = state["messages"][-1]
-    llm_calls = 1 if isinstance(last, HumanMessage) else state.get("llm_calls", 0) + 1
+    new_round = isinstance(last, HumanMessage)
+    llm_calls = 1 if new_round else state.get("llm_calls", 0) + 1
     prune_own_checkpoints(config)
 
     # 已请求暂停:在此 interrupt,当前节点不产生结果;resume 时从这里重新调用模型
@@ -138,7 +140,12 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
             usage_metadata=acc.usage_metadata,
         )
 
-    return {"messages": [response], "llm_calls": llm_calls}
+    update: dict[str, Any] = {"messages": [response], "llm_calls": llm_calls}
+    if new_round:
+        # 新一轮开始:记录 git HEAD 作为本轮 verify 失败时的回滚基点
+        update["base_commit"] = git_head(workspace())
+        update["verify"] = None
+    return update
 
 
 def build_system_prompt(summary: str = "") -> str:

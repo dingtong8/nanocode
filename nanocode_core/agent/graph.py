@@ -1,23 +1,25 @@
-"""Agent 的图:状态定义、节点(tool_node / limit_node)、条件路由与编译。
+"""Agent 的图:状态定义、节点(tool_node / verify_node / limit_node)、条件路由与编译。
 
     START → route_entry ─┬─ compact_node ─(手动→END / 自动→llm_call)
-                         └─ llm_call ─┬─ tool_node ⇄ (工具/压缩/模型)
+                         └─ llm_call ─┬─ tool_node ─(还有调用→tool_node / 否则→verify_node)
+                                      ├─ verify_node ─(压缩→compact_node / 否则→llm_call)
                                       ├─ limit_node → END
                                       └─ END
 """
 
 from typing import Annotated, Literal, TypedDict
 
-from langchain.messages import AIMessage, AnyMessage, ToolMessage
+from langchain.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
+from nanocode_core.agent import verify
 from nanocode_core.agent.compact import compact_node, needs_compaction
 from nanocode_core.agent.history import pending_tool_call
 from nanocode_core.agent.llm import llm_call
 from nanocode_core.agent.tools import tools, tools_by_name
-from nanocode_core.common.runtime import is_approval_required, is_cancelled
+from nanocode_core.common.runtime import is_approval_required, is_cancelled, workspace
 from nanocode_core.settings import (
     APPROVAL_TOOLS,
     CANCELLED_TOOL_RESULT,
@@ -39,6 +41,8 @@ class MessagesState(TypedDict):
     summary: str  # 压缩后的历史摘要(空串 = 还没压缩过)
     compact_request: dict | None  # 手动压缩请求,{"focus": str};None 表示没有
     compaction: dict | None  # 最近一次压缩的信息(tokens/条数/是否手动),给 UI 用
+    base_commit: str  # 本轮开始前的 git HEAD(verify 回滚的基点)
+    verify: dict | None  # 最近一次 verify_node 的结果(status/changed/reason...)
 
 
 SKIPPED_TOOL_RESULT = "error: tool call skipped (step limit reached)"
@@ -110,6 +114,22 @@ def tool_node(state: dict):
     return {"messages": [ToolMessage(content=observation, tool_call_id=tool_call["id"])]}
 
 
+def verify_node(state: dict):
+    """负反馈闭环:本轮工具执行完后检查工作区改动。
+
+    无改动直接回模型;有改动则 compileall,通过自动 commit,失败回滚到
+    base_commit(base_commit 在 llm_call 收到新用户消息时记录)。验证逻辑本身在
+    受保护的 verify.py 里。
+    """
+    result = verify.run_verify(state.get("base_commit") or "", workspace())
+    update: dict = {"verify": result}
+    note = verify.feedback(result)
+    if note:
+        # SystemMessage:模型能看到验证结论,前端历史还原不会把它当成助手发言
+        update["messages"] = [SystemMessage(content=note)]
+    return update
+
+
 def limit_node(state: dict):
     """步数预算用尽时收尾:为未执行的工具调用补上结果,再追加一条说明。
 
@@ -159,10 +179,15 @@ def after_compact(state: MessagesState) -> Literal["llm_call", "__end__"]:
 
 def after_tool_node(
     state: MessagesState,
-) -> Literal["tool_node", "compact_node", "llm_call"]:
-    """还有未执行的 tool_call 就继续下一个;否则视上下文用量决定压缩或回到模型"""
+) -> Literal["tool_node", "verify_node"]:
+    """还有未执行的 tool_call 就继续下一个;一批工具执行完进入 verify"""
     if pending_tool_call(state["messages"]) is not None:
         return "tool_node"
+    return "verify_node"
+
+
+def after_verify(state: MessagesState) -> Literal["compact_node", "llm_call"]:
+    """验证完视上下文用量决定压缩或回到模型"""
     # 工具输出往往一次就顶掉几万 token,所以每轮工具执行完都检查一次用量
     if needs_compaction(state):
         return "compact_node"
@@ -177,6 +202,7 @@ def build_graph():
 
     builder.add_node("llm_call", llm_call)
     builder.add_node("tool_node", tool_node)
+    builder.add_node("verify_node", verify_node)
     builder.add_node("limit_node", limit_node)
     builder.add_node("compact_node", compact_node)
 
@@ -186,7 +212,10 @@ def build_graph():
         "llm_call", should_continue, ["tool_node", "limit_node", END]
     )
     builder.add_conditional_edges(
-        "tool_node", after_tool_node, ["tool_node", "compact_node", "llm_call"]
+        "tool_node", after_tool_node, ["tool_node", "verify_node"]
+    )
+    builder.add_conditional_edges(
+        "verify_node", after_verify, ["compact_node", "llm_call"]
     )
     builder.add_edge("limit_node", END)
     return builder

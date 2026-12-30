@@ -24,6 +24,7 @@
   compacting {"type":"compacting","manual":bool,"focus":str}  # 开始压缩历史
   compaction {"type":"compaction",...}           # 压缩完成(前后 token、保留条数)
   approval_request {"type":"approval_request","id","name","args"}  # 待人工审批
+  notice     {"type":"notice","status":"committed|rolled_back","level","content"}  # 自进化验证结果
   stopped    {"type":"stopped","resumable":bool} # 用户停止,状态已保存在 checkpoint
   error      {"type":"error","content"}
   done       {"type":"done"}

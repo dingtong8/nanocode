@@ -1,0 +1,167 @@
+"""安全内核(受保护,Agent 不得修改):工作区边界、bash 沙箱、审批工具、可进化路径。
+
+控制论原则:被控对象(Agent)可以改策略/工具/提示词,但不能改沙箱、审批、验证、
+评测这些反馈通道。所以这些定义集中放在本文件,write/edit 在写入前先查这里,
+verify 在提交前再查一次(即使 Agent 绕过 write 直接改文件也会被回滚)。
+
+本模块只依赖标准库,避免与 settings / runtime 形成循环导入。
+"""
+
+import os
+import re
+from pathlib import Path
+
+# 项目根目录(nanocode_core/safety.py → nanocode_core → 项目根)
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 会改动文件/执行命令、需要人工审批的工具
+APPROVAL_TOOLS = {"bash", "write", "edit", "job_start"}
+
+# ---------------------------------------------------------------- 可能性空间
+# 可进化路径白名单(相对项目根目录,posix 写法;以 "/" 结尾表示目录前缀)。
+# 只有命中这里的文件才允许被 Agent 自进化修改。阶段 1 先只放开两个入口文件。
+EVOLVABLE_PATHS: tuple[str, ...] = (
+    "nanocode.py",
+    "web_server.py",
+)
+
+# 受保护路径:永远禁止 Agent 写入,也不能出现在一次自进化的改动里。
+PROTECTED_PATHS: tuple[str, ...] = (
+    ".git/",
+    "data/",
+    "memory/",
+    "evals/",
+    "nanocode_core/safety.py",
+    "nanocode_core/agent/verify.py",
+    "nanocode_core/agent/graph.py",
+    "nanocode_core/settings.py",
+    "nanocode_core/common/",
+    "nanocode_core/storage/",
+    "nanocode_core/api/",
+    "nanocode_core/agent/tools/shell.py",
+    "nanocode_core/agent/tools/files.py",
+    "nanocode_core/agent/tools/background.py",
+)
+
+
+def _matches(rel: str, patterns: tuple[str, ...]) -> bool:
+    """rel(项目内 posix 相对路径)是否命中白名单/黑名单里的某一项。"""
+    for pattern in patterns:
+        if pattern.endswith("/"):
+            if rel.startswith(pattern):
+                return True
+        elif rel == pattern or rel.startswith(pattern + "/"):
+            return True
+    return False
+
+
+def is_protected(rel: str) -> bool:
+    return _matches(rel, PROTECTED_PATHS)
+
+
+def is_evolvable(rel: str) -> bool:
+    return _matches(rel, EVOLVABLE_PATHS)
+
+
+def check_changed_paths(changed: list[str]) -> str | None:
+    """verify 用:一次改动是否全部落在可进化白名单内。通过返回 None,否则返回原因。"""
+    for rel in changed:
+        if is_protected(rel):
+            return f"protected path modified: {rel}"
+        if not is_evolvable(rel):
+            return f"file outside EVOLVABLE_PATHS modified: {rel}"
+    return None
+
+
+# ---------------------------------------------------------------- 工作区
+def workspace_root(cwd: str | None = None) -> str:
+    """当前工作区绝对路径;没传时读运行时 ContextVar。"""
+    if cwd:
+        return cwd
+    from nanocode_core.common.runtime import workspace
+
+    return workspace()
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def resolve_workspace_path(path: str, cwd: str | None = None) -> tuple[str, str]:
+    """把工具传入的 path 解析成工作区内的绝对路径,返回 (路径, 错误信息)。
+
+    越出工作区(..、绝对路径指向外面)直接拒绝。
+    """
+    root = Path(workspace_root(cwd)).resolve()
+    raw = Path(path).expanduser()
+    target = raw if raw.is_absolute() else root / raw
+    try:
+        target = target.resolve()
+    except (OSError, RuntimeError) as err:
+        return "", f"invalid path {path}: {err}"
+    if not _is_within(target, root):
+        return "", f"path is outside the workspace: {path}"
+    return str(target), ""
+
+
+def check_write_path(path: str, cwd: str | None = None) -> tuple[str, str]:
+    """write/edit 写入前检查:工作区边界 + 受保护路径 + 可进化白名单。
+
+    返回 (解析后的绝对路径, 错误信息)。即使人工审批关闭(full 模式),命中
+    PROTECTED_PATHS 或不在 EVOLVABLE_PATHS 内的项目文件也一律拒绝。
+    """
+    target, error = resolve_workspace_path(path, cwd)
+    if error:
+        return "", error
+    project = Path(PROJECT_ROOT).resolve()
+    target_path = Path(target)
+    if _is_within(target_path, project):
+        rel = target_path.relative_to(project).as_posix()
+        if is_protected(rel):
+            return "", f"protected path, modification is not allowed: {rel}"
+        if not is_evolvable(rel):
+            return "", (
+                f"path is outside EVOLVABLE_PATHS, modification is not allowed: {rel}"
+            )
+    return target, ""
+
+
+# ---------------------------------------------------------------- bash 沙箱
+# 启发式拦截(防误操作;真正可靠的边界是 workspace 沙箱 + 审批 + 自进化模式白名单)
+_ENV_PATH_RE = re.compile(
+    r"\$(?:HOME|USERPROFILE|HOMEPATH|TEMP|TMP|TMPDIR|PWD|OLDPWD|APPDATA|LOCALAPPDATA"
+    r"|env:)\b|%[A-Za-z_][A-Za-z0-9_]*%|\$\{"
+)
+_TRAVERSAL_RE = re.compile(r"(?:^|[\s/\\'\"=;(])\.\.(?:[/\\'\"\s;)|&]|$)")
+_TILDE_RE = re.compile(r"(?<![\w])~")
+_ABS_POSIX_RE = re.compile(r"(?<![\w:./-])/[^\s'\"|;&<>()]+")
+_ABS_WIN_RE = re.compile(r"(?<![\w])[A-Za-z]:[\\/][^\s'\"|;&<>()]*")
+
+
+def check_bash_command(cmd: str, cwd: str | None = None) -> str | None:
+    """bash 命令的启发式路径沙箱:禁止 ..、~、环境变量路径、工作区外绝对路径。
+
+    返回错误说明(拒绝执行)或 None(放行)。
+    """
+    if _TRAVERSAL_RE.search(cmd):
+        return "sandbox: path traversal '..' is not allowed"
+    if _TILDE_RE.search(cmd):
+        return "sandbox: home directory expansion '~' is not allowed"
+    if _ENV_PATH_RE.search(cmd):
+        return "sandbox: environment-variable paths are not allowed"
+
+    root = Path(workspace_root(cwd)).resolve()
+    for pattern in (_ABS_POSIX_RE, _ABS_WIN_RE):
+        for match in pattern.finditer(cmd):
+            token = match.group(0).rstrip(".,'\"")
+            try:
+                resolved = Path(token).expanduser().resolve()
+            except (OSError, RuntimeError):
+                continue
+            if not _is_within(resolved, root):
+                return f"sandbox: absolute path outside workspace is not allowed: {token}"
+    return None

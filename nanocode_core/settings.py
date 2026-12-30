@@ -33,8 +33,8 @@ WEB_RETRY_BACKOFF = 1.5  # 重试退避基数(秒),第 n 次等 BACKOFF * 2**n
 # Agent loop:工具循环步数上限(按 LLM 调用次数计,不用 LangGraph 的 recursion_limit 兜底)
 MAX_LLM_CALLS = 200
 
-# 人工审批:这些工具会改文件或执行命令,可以要求用户批准后才执行
-APPROVAL_TOOLS = {"bash", "write", "edit", "job_start"}
+# 人工审批:这些工具会改文件或执行命令,可以要求用户批准后才执行(定义在安全内核)
+from nanocode_core.safety import APPROVAL_TOOLS  # noqa: E402  (稳定内核,见 safety.py)
 
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"

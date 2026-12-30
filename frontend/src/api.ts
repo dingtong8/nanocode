@@ -29,6 +29,8 @@ export type AgentEvent =
       focus: string;
     }
   | { type: "approval_request"; id: string; name: string; args: Record<string, unknown> }
+  /** 自进化验证结果:committed=已验证并提交,rolled_back=验证失败已回滚 */
+  | { type: "notice"; status?: string; level?: string; content: string }
   | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
   | { type: "done" };

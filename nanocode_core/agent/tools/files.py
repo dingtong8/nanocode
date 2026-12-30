@@ -7,6 +7,7 @@ from langchain.tools import tool
 
 from nanocode_core.common.runtime import is_cancelled, workspace
 from nanocode_core.common.text import rel_path, should_ignore, truncate
+from nanocode_core.safety import check_write_path
 from nanocode_core.settings import CANCELLED_TOOL_RESULT
 
 
@@ -128,8 +129,11 @@ def write(path: str, content: str) -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    target, blocked = check_write_path(path)
+    if blocked:
+        return f"error: {blocked}"
     try:
-        file = Path(workspace(), path)
+        file = Path(target)
         file.parent.mkdir(parents=True, exist_ok=True)
         if is_cancelled():
             return CANCELLED_TOOL_RESULT
@@ -153,8 +157,11 @@ def edit(path: str, old_text: str, new_text: str, replace_all: bool = False) -> 
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    target, blocked = check_write_path(path)
+    if blocked:
+        return f"error: {blocked}"
     try:
-        file = Path(workspace(), path)
+        file = Path(target)
         content = file.read_text(encoding="utf-8")
     except FileNotFoundError:
         return f"error: file not found: {path}"

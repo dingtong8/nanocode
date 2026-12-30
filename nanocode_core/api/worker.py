@@ -12,7 +12,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from nanocode_core import jobs, storage
-from nanocode_core.agent import agent as agent_graph
+from nanocode_core.agent import agent as agent_graph, verify
 from nanocode_core.api.runtime import RECURSION_LIMIT, SESSIONS, SESSIONS_LOCK, Session, config_for
 from nanocode_core.api.snapshot import (
     context_brief,
@@ -99,6 +99,23 @@ def emit_tool_ends(events: queue.Queue, messages: list[Any]) -> None:
             text = message_text(msg.content)
             if text:
                 events.put({"type": "token", "content": text})
+
+
+def emit_verify(events: queue.Queue, update: dict) -> None:
+    """verify_node 的结果转成 notice 事件:已验证并提交 / 验证失败已回滚"""
+    result = update.get("verify")
+    if not isinstance(result, dict):
+        return
+    text = verify.notice_text(result)
+    if text:
+        events.put(
+            {
+                "type": "notice",
+                "status": result.get("status"),
+                "level": "ok" if result.get("status") == "committed" else "warn",
+                "content": text,
+            }
+        )
 
 
 def emit_chunk(events: queue.Queue, msg: Any, replay_ai_ids: set[str | None]) -> None:
@@ -193,6 +210,8 @@ def run_stream(
                     elif node_name == "compact_node":
                         emit_compaction(events, update)
                         emit_context(events, session.session_id)
+                    elif node_name == "verify_node":
+                        emit_verify(events, update)
                     elif node_name in ("tool_node", "limit_node"):
                         emit_tool_ends(events, new_messages)
     finally:

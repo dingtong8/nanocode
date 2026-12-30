@@ -11,6 +11,7 @@ from langchain.tools import tool
 from nanocode_core import jobs
 from nanocode_core.common.runtime import is_cancelled, workspace
 from nanocode_core.common.text import truncate
+from nanocode_core.safety import check_bash_command
 from nanocode_core.settings import CANCELLED_TOOL_RESULT
 
 
@@ -42,6 +43,9 @@ def job_start(cmd: str, name: str = "") -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    blocked = check_bash_command(cmd)
+    if blocked:
+        return f"error: {blocked}"
     job, error = jobs.JOBS.start(
         cmd, cwd=workspace(), session_id=jobs.current_session(), name=name
     )
