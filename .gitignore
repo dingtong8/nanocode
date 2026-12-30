@@ -13,6 +13,14 @@ dist/
 venv/
 env/
 
+# --- Frontend -------------------------------------------------------------
+node_modules/
+frontend/dist/
+
+# --- Runtime data (SQLite + saved API key) --------------------------------
+data/*
+!data/.gitkeep
+
 # --- Tooling caches -------------------------------------------------------
 .pytest_cache/
 .ruff_cache/

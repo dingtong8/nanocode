@@ -1,0 +1,142 @@
+/** 页面装配:侧栏 + 顶栏 + 消息区 + 输入区 + 各类弹窗/抽屉。
+ *  状态与动作在 hooks/ 里,视图在 components/ 里,这里只负责连线。 */
+
+import { useMemo, useState } from "react";
+import { ApprovalModal } from "./components/ApprovalModal";
+import { ChatArea } from "./components/ChatArea";
+import { Composer } from "./components/Composer";
+import { HeaderBar } from "./components/HeaderBar";
+import { Sidebar } from "./components/Sidebar";
+import { JobsDrawer } from "./components/JobsDrawer";
+import { WorkspacePicker } from "./components/WorkspacePicker";
+import { useAppShell } from "./hooks/useAppShell";
+import { useAttachments } from "./hooks/useAttachments";
+import { useChatRun } from "./hooks/useChatRun";
+import { useChatStore } from "./hooks/useChatStore";
+import { useRunControl } from "./hooks/useRunControl";
+import { useSessions } from "./hooks/useSessions";
+import { groupByWorkspace } from "./utils/workspace";
+
+export default function App() {
+  const store = useChatStore();
+  const shell = useAppShell(store);
+  const attachments = useAttachments(store.setBanner);
+  const sessions = useSessions(store, attachments.clearImages, shell.scrollToBottom);
+  const send = useChatRun(store, attachments.images, attachments.setImages, shell.scrollToBottom);
+  const control = useRunControl(store, shell.scrollToBottom);
+
+  // 后台任务(服务)抽屉:开关 + 角标计数(总数/运行中)
+  const [showJobs, setShowJobs] = useState(false);
+  const [jobCounts, setJobCounts] = useState({ total: 0, running: 0 });
+  const [showSummary, setShowSummary] = useState(false);
+
+  // 侧栏的会话按工作区归拢(当前工作区排最前)
+  const groups = useMemo(
+    () => groupByWorkspace(store.sessions, shell.currentWorkspace, shell.defaultWorkspace),
+    [store.sessions, shell.currentWorkspace, shell.defaultWorkspace],
+  );
+
+  const toggleGroup = (path: string) =>
+    store.setCollapsedGroups((cur) => ({ ...cur, [path]: !cur[path] }));
+
+  return (
+    <div className="app">
+      <Sidebar
+        groups={groups}
+        sessionsCount={store.sessions.length}
+        currentWorkspace={shell.currentWorkspace}
+        sessionId={store.sessionId}
+        streaming={store.streaming}
+        remoteRunning={store.remoteRunning}
+        collapsedGroups={store.collapsedGroups}
+        onToggleGroup={toggleGroup}
+        onOpenWorkspace={() => sessions.setShowWorkspace(true)}
+        onNewSession={() => void sessions.newSession()}
+        onOpenSession={(id) => void sessions.openSession(id)}
+        onRemoveSession={(id) => void sessions.removeSession(id)}
+        config={shell.config}
+        showConfig={shell.showConfig}
+        onToggleConfig={() => shell.setShowConfig((v) => !v)}
+        onConfigChange={shell.setConfig}
+      />
+
+      <div className="main">
+        <HeaderBar
+          config={shell.config}
+          onOpenConfig={() => shell.setShowConfig(true)}
+          jobCounts={jobCounts}
+          onToggleJobs={() => setShowJobs((v) => !v)}
+          sessionId={store.sessionId}
+          context={store.context}
+          compacting={store.compacting}
+          compaction={store.compaction}
+          summary={store.summary}
+          showSummary={showSummary}
+          onToggleSummary={() => setShowSummary((v) => !v)}
+          onCompact={() => void control.compact()}
+          compactDisabled={store.streaming || store.remoteRunning}
+          approvalRequired={store.approvalRequired}
+          onToggleApproval={() => void sessions.toggleApproval()}
+          approvalPending={store.approval !== null}
+          reasoningEffort={store.reasoningEffort}
+          onChangeReasoning={(next) => void sessions.changeReasoning(next)}
+          remoteRunning={store.remoteRunning}
+        />
+
+        <ChatArea
+          turns={store.turns}
+          streaming={store.streaming}
+          canResume={store.canResume}
+          remoteRunning={store.remoteRunning}
+          approvalPending={store.approval !== null}
+          banner={store.banner}
+          chatRef={shell.chatRef}
+          onScroll={shell.onChatScroll}
+          onResume={() => void control.resume()}
+        />
+
+        <Composer
+          input={store.input}
+          setInput={(value) => store.setInput(value)}
+          images={attachments.images}
+          streaming={store.streaming}
+          stopping={store.stopping}
+          remoteRunning={store.remoteRunning}
+          fileInputRef={attachments.fileInputRef}
+          onPaste={attachments.onPaste}
+          onDrop={attachments.onDrop}
+          onPickFiles={attachments.onPickFiles}
+          onRemoveImage={attachments.removeImage}
+          onSend={() => void send()}
+          onStop={() => void control.stop()}
+        />
+      </div>
+
+      {store.approval && (
+        <ApprovalModal
+          request={store.approval}
+          busy={store.streaming}
+          onDecide={(approved) => void control.decide(approved)}
+        />
+      )}
+
+      {sessions.showWorkspace && (
+        <WorkspacePicker
+          current={shell.currentWorkspace}
+          defaultPath={shell.defaultWorkspace}
+          target={store.sessionId ? "session" : "new"}
+          busy={store.streaming || store.remoteRunning}
+          onPick={(path) => void sessions.pickWorkspace(path)}
+          onClose={() => sessions.setShowWorkspace(false)}
+        />
+      )}
+
+      <JobsDrawer
+        open={showJobs}
+        sessionId={store.sessionId}
+        onCounts={setJobCounts}
+        onClose={() => setShowJobs(false)}
+      />
+    </div>
+  );
+}

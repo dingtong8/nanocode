@@ -1,7 +1,7 @@
 [project]
-name = 'loopwrightLGH'
+name = 'nanocode'
 version = '0.1.0'
-description = 'loopwrightLGH — 极简编码 Agent harness + FastAPI/HTML Web 界面（LangGraph 编排）'
+description = 'nanocode — 极简编码 Agent: LangGraph Agent Loop + FastAPI 流式服务 + React Web 前端'
 readme = 'README.md'
 authors = [
     { name = 'dingtong8', email = '2676799689@qq.com' },
@@ -9,8 +9,12 @@ authors = [
 requires-python = '>=3.12'
 dependencies = [
     'fastapi>=0.110,<1.0',
+    "httpx>=0.29.0",
+    "langchain>=1.7.1",
     'langchain-core>=1.0,<2.0',
+    "langchain-deepseek>=1.2.1",
     'langgraph>=1.3.6',
+    "langgraph-checkpoint-sqlite>=3.2.0",
     'uvicorn>=0.27,<1.0',
 ]
 

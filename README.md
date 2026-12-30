@@ -1,99 +1,331 @@
-# loopwrightLGH
+# nanocode
 
-**loopwrightLGH** 是一个极简编码 Agent harness：入口脚本 `nanocode.py` + FastAPI/HTML Web 界面。Agent 的 ReAct 循环用 **LangGraph 状态图** 编排，CLI 与 Web 共用同一张图，支持人工审批、checkpoint 停止 / 恢复和 todo 任务清单。
+极简编码 Agent：LangGraph Agent Loop（`nanocode_core/agent/`）+ FastAPI 流式服务（`nanocode_core/api/`）+ Vite/React 前端（`frontend/`），会话与历史由 SQLite 持久化（`nanocode_core/storage/`）。
 
-## 快速启动
+本项目的功能移植自 [kirineko/nanocode-web](https://github.com/kirineko/nanocode-web)（原 `graphcode`），并按本仓库的 uv / PowerShell 约定调整了包名、入口与数据目录。
 
-需要 Python 3.12+ 和 DeepSeek API Key。本项目约定见 [AGENTS.md](./AGENTS.md)：命令一律用 pwsh，依赖与运行一律用 uv（虚拟环境 .venv）。
+## 代码结构
+
+```
+nanocode.py          统一入口:默认终端交互;`nanocode.py web` 启动 Web 服务
+web_server.py        兼容入口:`uvicorn web_server:app`
+
+nanocode_core/
+├─ settings.py       全局常量(模型名、上限与阈值、审批工具、固定文案)
+├─ config.py         API Key 配置(项目根目录 data/config.json)
+├─ launch.py         Web 启动器(随机空闲端口 + 自动开浏览器)/ chat 分发
+├─ cli.py            终端交互(REPL:对话、/c、/resume、/compact)
+├─ common/           runtime.py(按线程隔离的停止/审批/思考强度/工作区)、text.py(截断、content、token 估算)
+├─ storage/          db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)
+├─ jobs/             job.py(Job 模型/端口探测/进程树终止)、manager.py(JobManager + 单例 JOBS + 会话归属)
+├─ agent/            graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
+│                    history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
+│                    tools/{files,shell,todo,web,background}.py
+└─ api/              app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(快照 + turns)、
+                     stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
+                     routes_{chat,sessions,config,jobs}.py
+
+frontend/src/
+├─ App.tsx           页面装配
+├─ api.ts            后端接口调用
+├─ constants.ts / types.ts
+├─ hooks/            useChatStore、useChatRun、useRunControl、useSessions、useAttachments、useAppShell
+├─ components/       Sidebar、HeaderBar(Logo/审批开关/思考强度)、ChatArea(Markdown/思考块/工具卡)、
+│                    Composer、ConfigPanel、WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer
+└─ utils/            turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)
+```
+
+## 架构
+
+```
+frontend/ (Vite + React + TS)  ← 侧栏会话列表
+   │  /api/chat (NDJSON 流式事件)
+   ▼
+nanocode_core/api/ (FastAPI)
+   │  agent.agent.stream(stream_mode=["messages","updates"])
+   ▼
+nanocode_core/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node，可选 compact_node)
+   本地工具: bash / read / write / edit / grep / glob / todo
+   联网工具: web_search / web_fetch (DeepSeek 工具 API)
+   后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
+
+nanocode_core/jobs/ (后台任务登记表,进程级单例 JOBS)
+   └─ 每个 job 独立进程树 + 有界日志缓冲;Web 端 /api/jobs 与 Agent 工具共用同一份
+
+nanocode_core/storage/ (SQLite)
+   ├─ checkpointer (SqliteSaver) → 每个 thread_id 的消息历史 / 中断点
+   └─ sessions 表                → 会话列表(标题、时间、状态、会话级设置)
+```
+
+流式事件协议（NDJSON，每行一个）：
+
+| 事件 | 说明 |
+|---|---|
+| `meta` | session_id、模型、cwd（该会话实际使用的工作区） |
+| `reasoning` | 思考模式的思维链增量（前端展示成可折叠的「思考过程」） |
+| `token` | 助手文本增量 |
+| `tool_start` | 工具调用开始（name + args） |
+| `tool_end` | 工具返回（result） |
+| `context` | 上下文占用（tokens / 百分比 / 消息条数），每次模型调用与压缩后推送 |
+| `compacting` | 开始压缩历史（`manual` 表示是主动压缩） |
+| `compaction` | 压缩完成（压缩/保留条数、前后 token） |
+| `approval_request` | `bash`/`write`/`edit`/`job_start` 等待人工审批（`id` = tool_call_id、`name`、`args`） |
+| `stopped` | 本轮因用户暂停而挂起（`resumable=true` 表示可点「继续运行」恢复） |
+| `error` / `done` | 错误提示 / 本轮结束 |
+
+停止/恢复基于 LangGraph checkpointer（`nanocode_core/storage/db.py` 中的 `SqliteSaver`）与 `interrupt()`：
+
+- `POST /api/stop` 暂停当前运行：正在执行的工具（如 bash 进程树）会被真正中止；通过 `interrupt()` 把当前挂起点写入 checkpoint，被中止的工具不产生结果，等待恢复后重新执行（若工具在暂停信号到达前已经跑完，则照常提交其真实结果，恢复时不会重复执行）。
+- `POST /api/resume` 以 `input=None` 从最后一个挂起点继续运行；没有挂起任务时返回错误「没有可恢复的中断点」，不修改会话状态。
+- 多工具批次逐个执行并逐个提交结果，暂停在后续工具时，前面已完成的工具不会在恢复时重复执行。
+- 进程被杀/重启后，挂起 checkpoint 仍在 SQLite 中，可以继续恢复；正常暂停也会留下可恢复的 `stopped` 状态。
+- `session_id` 即 LangGraph 的 `thread_id`。
+
+## 人工审批（工具审批）
+
+`bash` / `write` / `edit` / `job_start` 会改动文件或执行命令，可以要求**先由用户批准才能执行**；只读工具（`read` / `grep` / `glob` / `web_search` / `web_fetch` / `todo`）永远不审批。要审批的工具由 `settings.APPROVAL_TOOLS` 定义。
+
+- 顶栏的「人工审批」开关是**会话级**的，状态存在 `sessions.approval_required`；
+- **默认关闭**（`storage.DEFAULT_APPROVAL = False`），新会话直接执行，不弹窗；
+- 打开后**立即生效且本轮生效**：开关对象被正在运行的 worker 共享，翻转后下一个工具调用就走新策略；
+- 持久化在 SQLite，重开会话 / 重启服务后保持；
+- 有待审批的工具调用时不允许关闭（前端置灰、后端也会拒绝）；
+- 命令行模式始终逐个 `[y/N]` 询问；
+- 开关打开时，`tool_node` 在执行前调用 `interrupt({reason:"approval", tool_call_id, name, args})`，未批准前工具不会执行；
+- 前端收到 `approval_request` 后弹出审批窗口（命令原文 / 写入内容 / old→new diff），点「批准执行」或「拒绝」；
+- `POST /api/approve`（`{"session_id","decision":"approve"|"reject","tool_call_id"}`）以 `Command(resume=...)` 恢复图：批准则真正执行该工具；拒绝则回一条 `error: tool call rejected by user (未通过人工审批)` 的 `ToolMessage`，让模型换个做法继续；
+- 审批挂起点同样存在 SQLite checkpoint 里：刷新页面、重启服务后仍能看到并处理待审批，`GET /api/sessions/{id}` 的 `pending_approval` 字段就是它；
+- 一批里有多个审批工具时逐个询问；每次新的调用都会重新询问（审批结论不会被记住）；
+- 待审批时也可以直接发新消息（前端会确认），等于放弃这次审批，挂起的工具调用不会执行；
+- **安全约束**：checkpoint 里已有待审批挂起时，`/api/approve` 与 `/api/resume` 的这次运行一定强制开启闸门，保证已经记录的决定被消费。
+
+## 持久化
+
+单个 SQLite 文件，默认放在项目根目录下的 `data/nanocode.db`（`NANOCODE_DB` 环境变量可指定别的路径）。项目运行时生成的所有数据（会话库、配置）都放在项目目录内的 `data/` 下：
+
+```
+data/
+├─ config.json      # DeepSeek API Key(权限 600;见「配置」章节)
+├─ nanocode.db      # LangGraph checkpoint + 会话列表
+├─ nanocode.db-wal  # SQLite WAL 附属文件
+└─ nanocode.db-shm
+```
+
+`data/` 下的运行数据已在 `.gitignore` 中忽略（只保留 `.gitkeep`），不会提交到仓库。
+
+| 表 | 用途 |
+|---|---|
+| `checkpoints` / `writes` / `blobs` | `SqliteSaver` 管理，保存每步 Agent 状态与中断点 |
+| `sessions` | 会话列表：`session_id / title / created_at / updated_at / status / approval_required / reasoning_effort / workspace` |
+
+- 标题自动取首条用户消息（截断到 60 字符）
+- `status` 为 `idle`（空闲）、`running`（后台运行中）或 `stopped`（已暂停，存在可恢复的挂起 checkpoint；侧栏显示「待恢复」）
+- `approval_required` 为会话级人工审批开关（0/1，默认 0）
+- `reasoning_effort` 为会话级思考强度（`none` / `low` / `high` / `max`，默认 `high`）
+- `workspace` 为会话级工作区（绝对路径，空串 = 默认工作区）
+- 重启 uvicorn 后历史、会话列表、待恢复的中断点都还在
+
+### checkpoint 清理
+
+LangGraph 的 `SqliteSaver` 每走一步就把整份状态写成一个新的 checkpoint 行，长会话占用会平方级增长。`storage.prune_checkpoints(keep=KEEP_CHECKPOINTS=10)` 每个会话只保留最近 10 个 checkpoint（连同它们的 `writes` 记录）：
+
+- 每轮对话结束（`api/worker.py` 的 `agent_worker` 的 finally）对本会话做一次；
+- 进程启动时对所有会话做一次，顺手 `VACUUM` 把腾出来的页还给文件系统（`storage.reclaim_space`，只在空闲页超过 32MB 时才做）；
+- 新建库会设 `auto_vacuum=INCREMENTAL`。
+
+会话相关接口：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/sessions` | 会话列表，按最近活动时间倒序 |
+| `GET /api/sessions/{id}` | 会话元数据 + 由 checkpoint 还原的对话历史 + `context` / `summary` / `compaction` / `pending_approval` / `approval_required` / `reasoning_effort` |
+| `POST /api/approval-mode` | 切换会话的人工审批开关（`{"session_id","enabled"}`），立即生效（本轮也生效） |
+| `POST /api/reasoning-effort` | 切换会话的思考强度（`{"session_id","effort"}`，`none`/`low`/`high`/`max`），下一轮生效 |
+| `POST /api/workspace` | 切换会话的工作区（`{"session_id","workspace"}`，空串 = 默认工作区），下一轮生效 |
+| `GET /api/fs/dirs?path=` | 列出某目录下的子目录（给前端的「选择工作区」用） |
+| `DELETE /api/sessions/{id}` | 删除会话，同时清掉其 checkpoint 状态与该会话的后台任务 |
+
+## 工作区
+
+默认工作区是 uvicorn 的启动目录（`settings.DEFAULT_CWD`），**每个会话可以有自己的工作区**。
+
+- 侧栏顶部是「工作区 + 新会话」入口，会话列表按工作区归拢（当前工作区最前，其余按最近活动时间）；
+- 点工作区那行打开选择器：逐级浏览目录、输入路径回车跳转、`↑` 上一级、或「用默认」；
+- 会话列表按工作区归拢，点分组头收起/展开；当前工作区即使还没有会话也会列出空分组；
+- 选择器背后的接口是 `GET /api/fs/dirs?path=`，只看目录、隐藏 `.` 开头的和 `IGNORE_DIRS` 里的；
+- 选定后 `POST /api/workspace` 保存（没有会话时先记在前端，随首条消息以 `workspace` 字段带给 `/api/chat`），**下一轮生效**；
+- 存储：agent 用 ContextVar 保存当前运行的工作区，`bash` 的 `cwd`、文件工具的相对路径解析、系统提示词里的 `Working directory:` 都读它；
+- `workspace` 存在 `sessions` 表，重开会话 / 重启服务后保持；
+- 命令行模式始终用启动目录。
+
+## 图片输入与思考强度
+
+### 图片输入
+
+- 前端输入区点 📎 选图、直接 Ctrl/Cmd+V 粘贴、或把图片拖进输入区；最多 6 张；
+- 超过 1.5MB 的图片在前端用 canvas 压到最长边 1600px 再以 JPEG 重编码；
+- `POST /api/chat` 的 `images` 字段是 data URL 列表（JPEG/PNG/GIF/WebP），后端以 OpenAI 兼容的 `{"type":"image_url","image_url":{"url":...}}` content-block 挂进 `HumanMessage`；
+- 只发图片不打字也可以（`message` 可以为空串）；
+- 历史回放还原成 `{"kind":"image","url":...}`；压缩历史时图片不会进摘要文本，只留 `[N 张图片]` 占位。
+
+### 思考强度
+
+- 取值与 DeepSeek 的 `reasoning_effort` 一一对应：`none` / `low` / `high` / `max`，默认 `high`；
+- 顶栏「思考」下拉是**会话级**的，存在 `sessions.reasoning_effort`，重启后保持，**下一轮生效**；
+- 思维链通过 `reasoning` 事件流式推给前端，展示成可折叠的「思考过程」块；历史里存在 `AIMessage.additional_kwargs.reasoning_content`。
+
+## 上下文管理
+
+- 顶栏右侧的占用条显示当前上下文用量（百分比 + tokens / 窗口），悬停可看到明细，竖线是自动压缩阈值；数值来自 `agent.usage.context_usage(messages, summary, compaction)`；
+- **以模型返回的 `usage` 为锚点**，没有锚点时按字符类别加权估算；
+- 自动压缩：`compact_node` 在图入口和每批工具执行后检查用量，阈值由 `settings.CONTEXT_WINDOW`（1M）与 `settings.AUTO_COMPACT_RATIO`（0.4，即约 400K）决定；
+- 主动压缩：顶栏「🗜 压缩上下文」按钮（可填「压缩重点」）或 `POST /api/compact`（`{"session_id","focus"}`）；命令行 `/compact [重点]`；
+- 有未完成的挂起任务时拒绝压缩；
+- 压缩按不可拆分单元（AIMessage + 其全部 ToolMessage）分组切分，旧消息生成固定 5 段结构摘要写入 `state.summary`，保留最近若干条原文；多次压缩增量合并旧摘要；`llm_call` 把摘要拼进 system prompt；
+- 摘要调用独立（`SUMMARY_MAX_TOKENS=4000`），不计入 `MAX_LLM_CALLS` 步数预算；
+- 步数预算按 `state.llm_calls` 计数，超过 `settings.MAX_LLM_CALLS`（默认 200）由 `limit_node` 优雅收尾。
+
+## 配置（API Key）
+
+DeepSeek API Key 有两种来源，**本地保存的优先，其次环境变量**：
+
+1. 网页端左侧边栏底部「配置」面板：粘贴 key →「保存」，后端先调 `GET /models` 校验，通过后写入项目根目录 `data/config.json`（`NANOCODE_CONFIG` 可改路径），保存后**立即生效**；
+2. 环境变量 `DEEPSEEK_API_KEY`：面板里的「检测环境变量」按钮可检测；「清除」只删本地保存值。
+
+未配置 key 时顶栏显示红色「⚠ 缺少 API Key」按钮；发消息时返回明确错误「未配置 DeepSeek API Key」；`web_search`/`web_fetch` 复用同一个 key。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/config` | 配置概览：`api_key_set` / `api_key_source`（`saved`/`env`/`none`）/ 脱敏提示，不含明文 |
+| `POST /api/config/api-key` | `{"api_key"}`：校验后保存，返回新的配置概览 |
+| `DELETE /api/config/api-key` | 清除本地保存的 key（回退到环境变量） |
+| `POST /api/config/detect` | 检测环境变量 `DEEPSEEK_API_KEY` 是否已设置 |
+| `GET /api/health` | 健康检查：模型、默认 cwd、key 状态 |
+
+## 安装与启动
+
+需要 [uv](https://docs.astral.sh/uv/)（Python ≥3.12）、Node.js（仅构建前端时需要）和 DeepSeek API Key。所有命令在 **PowerShell (pwsh)** 中执行，本项目约定见 [AGENTS.md](./AGENTS.md)。
 
 ```powershell
-uv sync                                # 安装 / 同步依赖到 .venv
+uv sync                                          # 安装 / 同步 Python 依赖
+
+# 构建前端(首次或前端改动后;产物在 frontend/dist,由后端托管)
+cd frontend
+npm ci --cache "$env:TEMP\npm-cache-nanocode"
+npm run build
+cd ..
+
+# 方式一:一键启动 Web(随机空闲端口 + 自动打开浏览器)
+uv run python nanocode.py web
+uv run python nanocode.py web --port 8001       # 指定端口
+uv run python nanocode.py web --no-browser      # 不自动开浏览器(或 NANOCODE_NO_BROWSER=1)
+
+# 方式二:uvicorn 直接启动(AGENTS 约定)
 $env:DEEPSEEK_API_KEY = 你的 DeepSeek API Key
-# 可选：指定模型，默认 deepseek-flash
-# $env:MODEL = deepseek-chat
+uv run uvicorn web_server:app --host 127.0.0.1 --port 8001 --reload
 
-uv run uvicorn web_server:app --host 127.0.0.1 --port 8001 --reload   # Web 界面 → http://127.0.0.1:8001
-uv run python nanocode.py                                             # 命令行模式
+# 终端交互
+uv run python nanocode.py                       # 或 uv run python nanocode.py chat
 ```
 
-bash / macOS / Linux 用户把 `$env:` 写成 `export DEEPSEEK_API_KEY=...` 即可。
+`nanocode.py web` 的行为：
 
-也可以把 `.env.example` 复制成 `.env` 作为参考（程序本身只读环境变量）。
+- 端口默认 **0 = 系统随机分配空闲端口**，先自己 bind 再把 socket 交给 uvicorn，不会撞端口；
+- 服务真正启动之后才 `webbrowser.open`；没有图形环境时静默跳过，只打印 URL；
+- `--port 8001` 指定端口（被占用会报错退出并提示去掉 `--port`）、`--host 0.0.0.0` 对外监听。
 
-## 状态图
+**开发模式**（前后端分离，前端热更新）：
 
+```powershell
+# 终端 1:后端
+uv run uvicorn web_server:app --host 127.0.0.1 --port 8001 --reload
+# 终端 2:前端(vite 将 /api 代理到 8001)
+cd frontend; npm run dev
 ```
-START → agent ──(bash/write)──→ approve ──(interrupt/resume)──→ tools ──→ agent
-             ├──(read/todo)───→ tools ──→ agent
-             ├──(无 tool_calls)──→ END
-             └──(达到步数上限)───→ limit → END
+
+打开 <http://localhost:5173>。
+
+`uvicorn web_server:app` 与 `uvicorn nanocode_core.api.app:app` 等价。
+
+## 功能
+
+- 多轮会话上下文，支持新建会话
+- 会话列表侧栏：历史会话持久化在 SQLite，点击即可载入完整历史（含工具调用与输出），可删除
+- Token 级流式展示模型回复
+- 工具调用卡片：命令/参数、运行状态、可折叠输出
+- 人工审批：顶栏会话级开关（默认关闭），打开后执行 `bash`/`write`/`edit`/`job_start` 前弹窗确认，批准后才真正执行，拒绝则回传错误让模型换个做法
+- 图片输入：选图 / 粘贴 / 拖拽，跟着消息一起发给模型
+- 思考强度：顶栏会话级下拉（关 / 低 / 高 / 最高），思维链以可折叠块实时展示
+- 工作区选择：侧栏顶部的工作区选择器 + 会话按工作区归拢，每个会话可在自己的目录里工作
+- 6 个编码工具：执行命令、读/写/编辑文件、正则搜索、glob 匹配；外加 `todo` 任务清单工具
+- 2 个联网工具：`web_search` 搜索、`web_fetch` 抓取网页正文（Markdown）
+- 后台服务：Agent 用 `job_start` 起常驻进程（`npm run dev` / `uvicorn` 等），顶栏「▶ 服务」抽屉里看日志、停止、重启
+- 暂停/续跑：停止会真正中止当前工具并保留挂起点，点「继续运行」从断点继续；挂起状态随 SQLite 持久化，重启服务后也可恢复
+- 上下文显示与压缩：顶栏占用条实时显示 token 用量；用量超过窗口 40% 时自动压缩历史，也可点「压缩上下文」主动压缩
+- 步数预算：超过 `settings.MAX_LLM_CALLS`（默认 200 次 LLM 调用）时优雅收尾并提示，不抛 `GraphRecursionError`
+
+## 后台任务（服务）
+
+`bash` 工具要等命令结束且有 `BASH_TIMEOUT`（30s）超时，跑不了 `npm run dev` / `uv run uvicorn ...` 这类常驻服务。`nanocode_core/jobs/` 提供了一套后台任务机制：
+
+| 工具 | 作用 |
+|---|---|
+| `job_start(cmd, name="")` | 在后台启动进程，立刻返回 job id / pid / 猜到的端口 / 首批日志（等约 1.2s 观察是否秒退） |
+| `job_list()` | 列出本会话的 job（状态、pid、端口、运行时长、命令） |
+| `job_logs(job_id, lines=50)` | 读最近输出 |
+| `job_stop(job_id)` | 停掉（杀整个进程树：Windows 用 `taskkill /T /F`，POSIX 用进程组信号） |
+
+实现要点：
+
+- 每个 job 独立成进程树，所以 `npm run dev` 派生的 `node`/`vite` 子进程能一起收掉；
+- stdout+stderr 合并后由读线程持续收进**有界环形缓冲**（`jobs/job.py` 的 `MAX_LOG_CHARS`，默认 200K 字符）；
+- 进程秒退（端口占用、命令写错）会在 `job_start` 的启动观察期内被抓到，直接把退出码和输出回给模型；
+- 端口是**启发式猜测**（`--port N`、`-p N`、`PORT=N`、`host:N`、`http.server N`）；
+- 登记表只有内存一份，进程退出时 `atexit` 统一终止所有 job；重启服务后列表是空的；
+- 删除会话会连带停掉该会话的 job；会话归属靠 `jobs` 的 ContextVar，不同会话互相看不到对方的 job；
+- `job_start` 在 `settings.APPROVAL_TOOLS` 里，打开人工审批后也要用户点头。
+
+Web 端（顶栏「▶ 服务」按钮 + 右侧抽屉）：
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/jobs?session_id=` | 列表（空 `session_id` = 全部） |
+| `POST /api/jobs` | 手动启动 `{"session_id","cmd","name"}`，工作区取该会话的工作区 |
+| `POST /api/jobs/{id}/stop` / `restart` | 停止 / 按原 cmd+cwd 重启（`restarts` 计数） |
+| `GET /api/jobs/{id}/logs?lines=` | 最近输出 |
+| `DELETE /api/jobs/{id}` | 从列表移除（在跑的会先停掉） |
+
+## 联网工具
+
+两个工具都调用 DeepSeek 工具 API，复用模型用的 `DEEPSEEK_API_KEY`（根地址默认 `https://api.deepseek.com`，可用 `DEEPSEEK_API_BASE` 覆盖）。
+
+| 工具 | 接口 | 参数 |
+|---|---|---|
+| `web_search` | `POST /v1/tools/search` | `query`（支持 `site:` / `-site:` / `lang:` / `after:` / `before:` / `"精确短语"` 等语法）、`count` 1–50、`need_content`、`ori_question` |
+| `web_fetch` | `POST /v1/tools/fetch` | `url`（HTTP/HTTPS，≤8192 字符） |
+
+- 请求在后台线程执行，主线程轮询停止信号：点停止可立即返回；
+- 按文档建议对 HTTP 408 / 429 / 5xx 退避重试（`settings.WEB_RETRIES`，默认 2 次）；402 余额不足直接报错。
+
+## 环境变量
+
+| 变量 | 说明 |
+|---|---|
+| `DEEPSEEK_API_KEY` | DeepSeek API Key（本地保存的值优先） |
+| `DEEPSEEK_API_BASE` | DeepSeek API 根地址，默认 `https://api.deepseek.com` |
+| `MODEL` | 模型名，默认 `deepseek-flash` |
+| `NANOCODE_DB` | SQLite 数据库路径，默认 `data/nanocode.db`（项目根目录下） |
+| `NANOCODE_CONFIG` | API Key 配置文件路径，默认 `data/config.json`（项目根目录下） |
+| `NANOCODE_NO_BROWSER` | 设为 `1` 时 `nanocode.py web` 不自动打开浏览器 |
+
+## 开发检查
+
+```powershell
+uv sync
+uv run python -m compileall -q nanocode.py web_server.py nanocode_core
+cd frontend; npm run build    # 前端类型检查 + 构建
 ```
-
-- `agent`：调模型，把回复和 tool_calls 写入 `messages`（`AgentState.messages` 由 `add_messages` reducer 归并）
-- `approve`：对 `bash` / `write` 调用执行 `interrupt()`，等待 `Command(resume=...)` 返回审批决定；多个敏感调用按顺序逐个审批
-- `tools`：执行 tool call，回填 `ToolMessage`；被拒绝的工具不执行，返回拒绝错误给模型；`todo` 同步更新 `AgentState.todos`
-- `limit`：到达 `MAX_AGENT_STEPS`（默认 20）时给未响应的 tool call 补占位消息，保证历史对 API 仍合法
-
-图使用 `InMemorySaver` checkpointer，按 `thread_id`（Web 中即 `session_id`）保存状态，支持：
-
-- **停止 / 恢复**：停止后 checkpoint 停留在最后一个完成的 super-step，`resume_turn` / `resume_turn_stream` 从断点继续
-- **审批**：`pending_interrupt(thread_id)` 查询待审批请求，`approve_turn` / `approve_turn_stream` 以 `Command(resume=decision)` 恢复
-
-主要入口：
-
-- `run_turn(messages, hooks, system_prompt, thread_id)`：一次性跑完整张图，返回最终消息列表
-- `run_turn_stream(...)`：逐节点流式执行，每完成一个节点回调一次 `on_node`
-- `resume_turn` / `resume_turn_stream`：恢复被停止的回合
-- `approve_turn` / `approve_turn_stream`：提交审批决定并继续执行
-- `graph_spec()`：把 `GRAPH.get_graph()` 的节点与边导出为 JSON，供前端绘制拓扑
-
-节点通过 `config["configurable"]` 中的回调上报进度：`on_assistant` / `on_node` / `on_tool_start` / `on_tool_output` / `on_tool_end` / `on_tool_rejected` / `on_todos` / `on_interrupt` / `on_stopped` / `on_notice`，以及 `should_stop` 停止检查回调。CLI 用它们打印终端输出，Web 用它们推送 NDJSON 事件。
-
-## 工具
-
-| 工具 | 参数 | 审批 | 说明 |
-| --- | --- | --- | --- |
-| `bash` | `cmd` | 需要 | 执行 Shell 命令，实时回传输出，超时 30 秒，停止时可终止子进程 |
-| `write` | `path`、`content` | 需要 | 创建或覆盖文件，自动创建父目录 |
-| `read` | `path`、`offset?`、`limit?` | 不需要 | 读取文件，返回带行号的内容 |
-| `todo` | `todos: [{content, status}]` | 不需要 | 更新会话任务清单，`status` 为 `pending` / `in_progress` / `completed` |
-
-工具定义集中在 `nanocode.py` 的 `TOOLS` 里，`make_schema()` 自动生成 OpenAI 兼容的 function calling 描述。
-
-CLI 中 `bash` / `write` 会弹出 `Allow this call? [y/N]`；`Ctrl+C` 暂停当前回合并保留 checkpoint，`/resume` 继续，`/c` 清空，`/q` 退出。
-
-## HTTP 接口
-
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/` | 单页前端 |
-| GET | `/api/health` | 模型、cwd、是否配置 Key、步数上限 |
-| GET | `/api/graph` | 节点与边（前端据此绘制拓扑面板） |
-| GET | `/api/workspace/list` | 浏览目录（`path` 查询参数），供工作目录选择弹窗使用 |
-| POST | `/api/workspace` | `{session_id, path}` 设置当前会话工作目录 |
-| POST | `/api/chat` | `{message, session_id}` → NDJSON 事件流 |
-| POST | `/api/stop` | 停止当前会话执行，保存 checkpoint |
-| POST | `/api/resume` | 从停止的 checkpoint 继续执行 |
-| POST | `/api/approve` | `{session_id, approved}` 审批工具调用并继续 |
-| POST | `/api/permission` | `{session_id, mode}` 设置权限模式：`interactive`（交互模式）或 `full`（放飞模式） |
-| POST | `/api/reset` | 清空指定会话上下文和 checkpoint |
-
-NDJSON 事件类型：`meta`、`assistant`、`node`、`approval_request`（`id`/`name`/`args`）、`tool_start`、`tool_output`、`tool_end`、`tool_rejected`、`todos`（`todos`）、`stopped`（`paused`）、`notice`、`error`、`done`。
-
-## Web 功能
-
-- 多轮会话上下文，支持清空会话
-- 顶栏紧凑工作目录入口：只显示目录名，点击打开目录选择弹窗，可浏览目录或输入路径切换
-- 工具沙箱：`read` / `write` 路径必须位于当前工作目录内，`bash` 以工作目录为 `cwd` 并拦截 `..`、`~`、环境路径变量和工作目录外的绝对路径
-- 按节点顺序流式展示 AI 回复、工具调用与实时输出
-- 右侧 LangGraph 拓扑面板：当前节点高亮、步数、工具调用计数
-- 顶栏权限模式下拉框：
-  - **🛡 交互模式**（默认）：`bash` / `write` 执行前弹出审批卡片
-  - **⚡ 放飞模式**：`bash` / `write` 自动执行，不弹出审批按钮
-- 敏感工具审批卡片：展示命令 / 文件内容，支持允许或拒绝
-- 停止 / 继续按钮：基于 checkpoint 暂停和恢复执行
-- 右侧「任务清单」面板：展示 `todo` 工具的进度与状态
 
 ## 安全提示
 
-`bash` 与 `write` 默认在交互模式下需要人工审批；切换到放飞模式后会自动执行，请谨慎使用。工具路径限制在工作目录沙箱内，`bash` 的路径拦截为启发式防护，不能替代操作系统级隔离；Shell 命令仍以当前用户权限执行。API Key 通过环境变量读取，请仅在本地受信任环境运行，不要将服务直接暴露到公网，也不要将真实密钥提交到仓库。
+该应用允许模型执行 Shell 命令；API Key 可来自环境变量或被保存到项目根目录 `data/config.json`（目录 700、文件 600，`data/` 已在 `.gitignore` 中忽略）。请仅在本地受信任环境运行，不要将服务直接暴露到公网，也不要将真实密钥提交到仓库。
