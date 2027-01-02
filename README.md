@@ -10,6 +10,7 @@ web_server.py        兼容入口:`uvicorn web_server:app`
 
 nanocode_core/
 ├─ settings.py       全局常量(模型名、上限与阈值、审批工具、固定文案)
+├─ pricing.py        模型定价表、高峰/空闲判定与费用估算(独立可配置)
 ├─ config.py         API Key 配置(项目根目录 data/config.json)
 ├─ launch.py         Web 启动器(随机空闲端口 + 自动开浏览器)/ chat 分发
 ├─ cli.py            终端交互(REPL:对话、/c、/resume、/compact、/review、/verify [--with-ui])
@@ -23,7 +24,7 @@ nanocode_core/
 │                    tools/{files,shell,todo,web,background,skills,git,quality,subagent}.py
 └─ api/              app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(快照 + turns)、
                      stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
-                     routes_{chat,sessions,config,jobs,code}.py
+                     routes_{chat,sessions,config,jobs,code,usage}.py
 
 frontend/src/
 ├─ App.tsx           页面装配
@@ -33,7 +34,7 @@ frontend/src/
 │                    useInputCompletion(输入框补全)、useCodePanel(CodeDock 数据)
 ├─ components/       Sidebar、HeaderBar(Logo/面板入口/上下文/开关组/思考强度)、ChatArea(Markdown/代码复制/
 │                    思考块/工具卡高亮)、Composer(ghost 补全)、ConfigPanel、WorkspacePicker、ApprovalModal、
-│                    ContextBar、JobsDrawer、CodeDock(懒加载代码面板)
+│                    ContextBar、JobsDrawer、CodeDock(懒加载代码面板)、UsageStats(懒加载统计页面)
 └─ utils/            turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)、
                      highlight.ts(共享 highlight.js 高亮:聊天代码块/工具结果/CodeDock)
 ```
@@ -185,14 +186,38 @@ LangGraph 的 `SqliteSaver` 每走一步就把整份状态写成一个新的 che
 
 ## 上下文管理
 
-- 顶栏右侧的占用条显示当前上下文用量（百分比 + tokens / 窗口），悬停可看到明细，竖线是自动压缩阈值；数值来自 `agent.usage.context_usage(messages, summary, compaction)`；
-- **以模型返回的 `usage` 为锚点**，没有锚点时按字符类别加权估算；
-- 自动压缩：`compact_node` 在图入口和每批工具执行后检查用量，阈值由 `settings.CONTEXT_WINDOW`（默认 1M，可用环境变量 `NANOCODE_CONTEXT_WINDOW` 覆盖）与 `settings.AUTO_COMPACT_RATIO`（0.4，即约 400K）决定；
+- 顶栏右侧的占用条显示当前上下文用量（百分比 + tokens / 窗口），悬停可看到上次调用的输入/输出 tokens 与缓存命中数/命中率，竖线是自动压缩阈值；数值来自 `agent.usage.context_usage(messages, summary, compaction)`；
+- **以模型返回的 `usage` 为锚点**，没有锚点时按字符类别加权估算；`llm_call` 每次调用记录 `llm_call tokens: input=... output=... cache_read=... cache_creation=... cache_hit=...%` 日志；
+- 自动压缩：`compact_node` 在图入口和每批工具执行后检查用量，阈值取 `settings.CONTEXT_WINDOW * AUTO_COMPACT_RATIO`（窗口默认 1M，可用 `NANOCODE_CONTEXT_WINDOW` 覆盖；比例默认 0.75）与 `settings.MAX_INPUT_TOKENS`（可由 `NANOCODE_MAX_INPUT_TOKENS` 配置，默认窗口 90%）的较小值；
+- **工具输出外部化**：工具结果超过 `TOOL_OUTPUT_OFFLOAD_CHARS`（默认 4000 字符）时完整写入项目 `data/scratch/<session_id>/<tool_call_id>.txt`（不写用户主目录），历史只保留摘要（首 500 字符 / bash 最后 20 行 + 关键错误行 / grep/glob 最多 50 条路径 + 总数）+ 行数/字符数/路径/调用 ID；模型可用现有 `read` 按该路径回读；会话删除时清理整个 scratch 目录，单会话保留文件数/总字节上限防无限累积；
+- **微压缩（Microcompact）**：每次 `llm_call` 不调用 LLM，保留最近 `MICROCOMPACT_KEEP_TOOL_RESULTS`（默认 6）条工具结果完整，更早的大型结果替换为一行 stub（工具名 + 调用 ID + 原始字符数 + 外部化路径）；接近 `SOFT_COMPACT_RATIO`（0.65）只保留最近 2 条，超过 `MAX_INPUT_TOKENS` 时全部旧工具结果一行化；
 - 主动压缩：顶栏「压缩上下文」按钮（可填「压缩重点」）或 `POST /api/compact`（`{"session_id","focus"}`）；命令行 `/compact [重点]`；
 - 有未完成的挂起任务时拒绝压缩；
-- 压缩按不可拆分单元（AIMessage + 其全部 ToolMessage）分组切分，旧消息生成固定 5 段结构摘要写入 `state.summary`，保留最近若干条原文；多次压缩增量合并旧摘要；`llm_call` 把摘要拼进 system prompt；
+- 压缩按不可拆分单元（AIMessage + 其全部 ToolMessage）分组切分，保留最近 `KEEP_RECENT_TURNS`（默认 2）个完整用户轮次及最近若干消息；旧消息生成固定 5 段结构摘要写入 `state.summary`（明确要求保留修改文件列表、待办与未解决问题、关键决策、外部化输出路径），多次压缩增量合并旧摘要；
+- **Prompt 缓存友好**：`build_system_prompt()` 只包含字节稳定的固定前缀（系统说明 + 工作区 + Skills/lessons 等固定区块，工具定义顺序固定）；压缩摘要作为独立 `SystemMessage` 放在系统前缀之后，`llm_call` 不把动态用量/摘要拼进系统前缀；
 - 摘要调用独立（`SUMMARY_MAX_TOKENS=4000`），不计入 `MAX_LLM_CALLS` 步数预算；
-- 步数预算按 `state.llm_calls` 计数，超过 `settings.MAX_LLM_CALLS`（默认 200）由 `limit_node` 优雅收尾。
+- 步数预算按 `state.llm_calls` 计数，超过 `settings.MAX_LLM_CALLS`（默认 200）由 `limit_node` 优雅收尾；
+- `read` 默认只读 400 行（`READ_DEFAULT_LINES`），大文件用 `offset/limit` 分段并提示下一 offset 与总行数；`subagent` 回传主 Agent 的结果硬上限 2000 字符（超出写入 scratch 并附路径）；质量门禁失败/大输出完整日志写入会话 scratch，摘要只保留失败命令、退出码、关键错误行（≤8 行）与 `full log: data/scratch/...`。
+
+## Token 用量统计与费用
+
+- **数据口径**：Token 数**只来自 LLM API 响应返回的 usage 原始字段**（`usage_metadata` / `response_metadata` 里的 `prompt_tokens`、`completion_tokens`、`prompt_cache_hit_tokens`、`prompt_cache_miss_tokens`、`completion_tokens_details.reasoning_tokens` / `output_token_details.reasoning` 等），**禁止用本地字符数估算**。所有模型调用入口统一经过 `usage.py` 的 `stream_with_usage` / `invoke_with_usage` 包装并写入 `call_type`：主 Agent `chat`、Review `review`、`/verify` 失败续修 `verify`、压缩摘要 `compact`、子代理 `subagent`、输入补全 `input_completion`、标题生成 `title`（当前自动标题为本地 `derive_title` 截断、不调用 LLM）、其他 `other`；后台任务不调用 LLM；后续新增模型入口必须复用同一包装。模型客户端设置 `stream_usage=True`，流式请求会带 `stream_options={"include_usage": true}` 以收到最终 usage chunk。
+- **思考 Token**：DeepSeek/OpenAI 兼容流式把 `reasoning_tokens` 放在 `completion_tokens_details` 中且**已包含在 `completion_tokens`**（已用真实 DeepSeek 流式响应核对：如 `completion_tokens=120` 且 `reasoning_tokens=101`），此时不重复相加，仅单独记录 `reasoning_tokens` 明细；若供应商把 `reasoning_tokens` / `output_tokens_details.reasoning` 作为独立字段返回（或 `completion_tokens < reasoning_tokens` 表明未包含），代码会自动合并进计费输出 `completion_tokens`，确保输出 Token 与费用不漏记思考部分。
+- **持久化**：每次 LLM 调用向 SQLite `token_usage` 表写入一行：`id / session_id / created_at(北京时间 ISO) / model / prompt_tokens / completion_tokens / cache_hit_tokens / cache_miss_tokens / reasoning_tokens / cost / status / call_type`；表与索引随 `storage/db.py` 启动初始化，旧库自动建表并迁移 `status` / `reasoning_tokens` / `call_type` 列（旧数据按 `session_id` 为空回填 `input_completion`，其余 `chat`）。DeepSeek 字段满足 `prompt_tokens = hit + miss`；缓存字段完全缺失时按 0 记录，仅缺 miss 时按 `prompt - hit` 推导。`status`：`complete`=正常收到 API usage；`incomplete`=用户中止/断流/异常未收到最终 usage，记录已获取到的部分（没有则 0，但明确标记且写 warning 日志，不伪装成完整计费）；`unknown`=响应完全缺少 usage 字段（记 0 并标记未知，不按正文估算）。写库失败只 warning，不阻塞 Agent loop 或服务启动；统计查询失败返回空数组/0。
+- **定价**：集中定义在 `nanocode_core/pricing.py`（元 / 百万 Token，`off_peak` 空闲、`peak` 高峰；费用为本地按官方公开价目表 + 调用时间估算，不抓取 DeepSeek 控制台账单，最终以控制台实际账单为准）：
+  | 模型 | 缓存命中 空闲/高峰 | 缓存未命中 空闲/高峰 | 输出 空闲/高峰 |
+  |---|---|---|---|
+  | `deepseek-flash` | 0.02 / 0.04 | 1 / 2 | 4 / 8 |
+  | `deepseek-v4-pro` | 0.15 / 0.30 | 4.5 / 9 | 13.5 / 27 |
+
+  高峰时段 = 北京时间（固定 UTC+8）周一至周五（不含法定节假日）09:00–12:00、14:00–18:00，其余为空闲；内置 2025–2027 常见法定节假日表，未知模型回退到当前默认模型（`settings.MODEL`，最终兜底 `deepseek-flash`）并记录 warning；`NANOCODE_PRICING_JSON` 可覆盖/追加模型价格，`NANOCODE_PRICING_HOLIDAYS` 可覆盖节假日集合（解析失败保留内置价格并 warning）。
+- **接口**（`nanocode_core/api/routes_usage.py`）：
+  | 接口 | 说明 |
+  |---|---|
+  | `GET /api/usage/stats?granularity=day\|week\|month\|year&from=&to=&session_id=` | 用 SQLite `strftime` 分桶聚合（`%Y-%m-%d` / `%Y-%W` / `%Y-%m` / `%Y`），返回 `buckets`：`bucket / prompt_tokens / completion_tokens / cache_hit_tokens / cache_miss_tokens / reasoning_tokens / total_tokens / cost / call_count`；默认范围 day=近 30 天、week=近 12 周、month=近 12 个月、year=全部；`session_id` 可选（空=全部会话）；非法 granularity 返回 400 可读错误，非法 `from`/`to` 按未提供忽略 |
+  | `GET /api/usage/summary?session_id=` | 累计总量、`cache_hit_rate = hit/(hit+miss)`、`reasoning_tokens`、当前默认模型单价 `pricing`、估算总费用 `total_cost`/`cost`、调用次数、`main_calls`（主对话：chat/review/verify）与 `aux_calls`（辅助调用：input_completion/title/compact/subagent/other）、`call_type_counts`、`incomplete_calls` / `unknown_calls` 计数；历史费用按每条记录的模型与调用时段分别计算 |
+  | `GET /api/usage/recent?limit=50&session_id=` | 最近调用明细（时间、`session_id`、`call_type`、模型、输入/输出/`reasoning_tokens`、缓存命中/未命中、费用、`status`），按时间倒序，limit 上限 200 |
+- **前端统计页面**：顶栏「统计」按钮打开全屏统计页；`UsageStats` 走 `React.lazy` + 动态 import，未打开前不加载对应 chunk（与 CodeDock 同模式）；页面使用局部 `useState`，日/周/月/年切换及「当前会话 / 全部会话」筛选（有当前会话时默认当前会话）重新请求，4 张概览卡（总 Token 含思考明细、总费用、缓存命中率、调用次数区分「主对话」与「辅助调用」）+ 纯 SVG 柱状/折线趋势图（原生 `<title>` 悬浮提示，无图表库）+ 最近 50 条明细表（时间、会话、调用类型、模型、输入、输出含思考、缓存命中、费用）；超过 60 个桶时相邻合并降采样；显示统计区间与当前会话范围、带标签的当前默认模型价目（命中/未命中/输出）及「历史费用按每条记录的模型与调用时段分别计算」、明确免责声明「费用为按公开价目表估算，仅供参考，最终以 DeepSeek 控制台实际账单为准。」；空状态显示「暂无用量记录」及引导「发起对话或使用输入补全后，这里会自动记录 Token 消耗。」；存在不完整/未知 usage 调用时显示提示，明细时间列标注「（用量不完整）」/「（usage 未知）」。输入补全把当前会话 ID 随请求带给 `/api/completion`（仅归属统计，不写入聊天历史），本地防抖/取消未发出的请求不会产生服务端记录。
 
 ## 配置（API Key）
 
@@ -271,7 +296,7 @@ cd frontend; npm run dev
 - 2 个联网工具：`web_search` 搜索、`web_fetch` 抓取网页正文（Markdown）
 - 后台服务：Agent 用 `job_start` 起常驻进程（`npm run dev` / `uvicorn` 等），顶栏「服务」抽屉里看日志、停止、重启
 - 暂停/续跑：停止会真正中止当前工具并保留挂起点，点「继续运行」从断点继续；挂起状态随 SQLite 持久化，重启服务后也可恢复
-- 上下文显示与压缩：顶栏占用条实时显示 token 用量；用量超过窗口 40% 时自动压缩历史，也可点「压缩上下文」主动压缩
+- 上下文显示与压缩：顶栏占用条实时显示 token 用量与缓存命中；用量超过窗口 75% 时自动压缩历史，也可点「压缩上下文」主动压缩
 - 步数预算：超过 `settings.MAX_LLM_CALLS`（默认 200 次 LLM 调用）时优雅收尾并提示，不抛 `GraphRecursionError`
 
 ## 自进化与 evals
@@ -411,7 +436,7 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
      - `verify.toml` 的 `enabled = false` 可关闭普通模式独立验收（返回 skipped）；自进化 `verify_node` 的 commit/回滚链保持独立，不受影响。
 2. **子代理 `subagent`**
    - `subagent(task, mode="readonly"|"readwrite", max_steps=8, timeout=60)`：在隔离消息历史里运行有界循环，复用现有模型/工具，不污染主会话。
-   - `readonly`（默认）只能 `read/grep/glob/load_skill`；`readwrite` 的 `write/edit` 只生成 proposed patch（diff 摘要），**不落盘**，且必须通过 `safety.check_write_path()`（受保护路径如 `nanocode_core/safety.py` 直接拒绝）；禁止递归（最大深度 1）；`max_steps`/`timeout` 生效，超时/异常/无 API Key 返回可读错误，不打断主循环；摘要/产物有大小上限与截断。
+   - `readonly`（默认）只能 `read/grep/glob/load_skill`；`readwrite` 的 `write/edit` 只生成 proposed patch（diff 摘要），**不落盘**，且必须通过 `safety.check_write_path()`（受保护路径如 `nanocode_core/safety.py` 直接拒绝）；禁止递归（最大深度 1）；`max_steps`/`timeout` 生效，超时/异常/无 API Key 返回可读错误，不打断主循环；回传主 Agent 的结果硬上限 2000 字符，超出部分写入 `data/scratch/<session>/subagent_*.txt` 并附可回读路径。
    - 事件 `subagent_start` / `subagent_end`，前端在消息流中以「子代理」折叠卡片展示摘要、产物与耗时。
 3. **检查点快照 / 一键回滚**
    - `graph.tool_node` 在每次 `write`/`edit` 前后把相对路径、前后内容写入现有 SQLite 的 `file_snapshots` 表（按 `session_id + 助手消息 id` 归属，不依赖 git）；`rollback_log` 记录审计。
@@ -442,6 +467,9 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 | `NANOCODE_DB` | SQLite 数据库路径，默认 `data/nanocode.db`（项目根目录下） |
 | `NANOCODE_CONFIG` | API Key 配置文件路径，默认 `data/config.json`（项目根目录下） |
 | `NANOCODE_CONTEXT_WINDOW` | 模型上下文窗口 tokens（正整数，默认 `1000000`；与真实模型窗口不一致时覆盖） |
+| `NANOCODE_MAX_INPUT_TOKENS` | 单轮最大输入 Token 软/硬预算（正整数，默认窗口的 90%；超限优先微压缩旧工具结果并触发压缩，不直接报错） |
+| `NANOCODE_PRICING_JSON` | 覆盖/追加模型定价的 JSON（结构见 `nanocode_core/pricing.py`；非法 JSON 只 warning 并回退内置价格表） |
+| `NANOCODE_PRICING_HOLIDAYS` | 逗号分隔 `YYYY-MM-DD` 法定节假日集合，覆盖内置表（高峰/空闲判定用） |
 | `NANOCODE_NO_BROWSER` | 设为 `1` 时 `nanocode.py web` 不自动打开浏览器 |
 
 ## 开发检查
@@ -455,12 +483,19 @@ uv run python -m nanocode_core.agent.verify --with-ui --json       # 普通模�
 cd frontend; npm run build    # 前端类型检查 + 构建
 ```
 
+### Token 优化说明
+
+- **外部化与可恢复性**：大工具输出落盘 `data/scratch/<session>/<tool_call_id>.txt`，历史 stub 明确包含原始行数/字符数/路径/调用 ID；模型可用 `read` 读取该路径恢复完整输出；外部化失败时降级为有限截断并附可读原因；会话删除清理 scratch，单会话受 `TOOL_OFFLOAD_MAX_FILES` / `TOOL_OFFLOAD_MAX_BYTES` 约束。
+- **分层压缩**：先本地微压缩（不调用 LLM）把旧的、大型工具结果替换为一行 stub；完整摘要只在达到窗口 75% 或 `NANOCODE_MAX_INPUT_TOKENS` 预算时触发，只摘要被压缩区间，保留最近完整轮次与外部化路径引用。
+- **Prompt 缓存**：稳定系统前缀 + 固定工具顺序；动态摘要移出系统前缀成为独立消息，动态 `context` 用量不进入 prompt。
+- **预算监控**：每次模型调用日志记录输入/输出/缓存命中 Token；`context` 事件与现有顶栏占用条展示 `cache_read` / `cache_hit_rate` / `max_input_tokens`。
+
 ### 交付验收（web_smoke / ui_smoke）
 
 - 手动触发：`uv run python -m nanocode_core.agent.acceptance --with-ui --json`（去掉 `--with-ui` 只跑后端 Web 冒烟）。
 - `web_smoke`：用当前 Python 启动 `uvicorn web_server:app` 随机端口子进程（`NANOCODE_DB`/`NANOCODE_CONFIG` 指向项目 `data/` 内临时目录、不依赖真实 LLM），用标准库 `urllib` 检查 `GET /api/health`、`GET /api/sessions`、`GET /api/config`、`GET /api/code/tree`（断言包含 `.gitignore`/`.env.example`/`.git` 等点文件）、`POST /api/chat`（无 Key 时 `meta→error→done`）、CodeDock 保存冲突检测与原子保存；结束清理子进程与临时目录。
 - `mock_model`（**模拟模型，不代表真实 DeepSeek 调用**）：启动 `tests/mock_web_server.py`（真实 app + 确定性假模型，无网络）验证成功消息流、`/api/approval-mode` 落库同步、审批拒绝/批准、停止运行中工具与 `/api/resume` 恢复。
-- `ui_smoke`：执行 `npm run build`，再用已有 Node + esbuild（Vite 自带）配合 `react-dom/server` 做组件级 SSR 冒烟（HeaderBar/Composer/CodeDock/共享高亮工具）、模拟 `fetch` 检查前端审批同步与 CodeDock 冲突解析，并检查构建产物（CodeDock 懒加载、Markdown/highlight/react-vendor 分包后无 >500 kB 警告）；不依赖浏览器或 jsdom。
+- `ui_smoke`：执行 `npm run build`，再用已有 Node + esbuild（Vite 自带）配合 `react-dom/server` 做组件级 SSR 冒烟（HeaderBar/Composer/CodeDock/UsageStats/共享高亮工具）、模拟 `fetch` 检查前端审批同步与 CodeDock 冲突解析，并检查构建产物（CodeDock/UsageStats 懒加载 chunk 不进入首屏 HTML、chunk 内容、降采样上限 60、Markdown/highlight/react-vendor 分包后无 >500 kB 警告）；不依赖浏览器或 jsdom。
 - 限制：项目未安装 Playwright/Cypress/vitest/jsdom，因此**未覆盖真实浏览器 E2E 交互**（点击、输入、截图）与真实模型联网调用；当前用 SSR/模拟 fetch/静态钩子检查 + 构建产物检查 + 后端真实服务与模拟模型冒烟作为交付门槛。
 - 与 `verify.py` 集成：完整验证（`run_evals=True` 且项目根为真实仓库）提交成功后自动跑 `web_smoke`；自进化默认跳过 `ui_smoke`（耗时），可用 `run_verify(..., with_ui=True)` 或独立命令触发。验收失败只记录在 `result["acceptance"]` 并通过 notice/feedback 提示，**不触发自动回滚**。
 - 普通模式独立验收：`uv run python -m nanocode_core.agent.verify --with-ui --json` 或会话内 `/verify --with-ui`，复用上述检查但**不 commit/不回滚**；失败摘要回传给模型同轮续修。

@@ -8,7 +8,7 @@ import time
 from langchain.tools import tool
 
 from nanocode_core.common.runtime import evolution_mode, is_cancelled, workspace
-from nanocode_core.common.text import truncate
+from nanocode_core.common.text import bound_output
 from nanocode_core.jobs import terminate_process
 from nanocode_core.safety import check_bash_command, check_evolution_bash_command
 from nanocode_core.settings import BASH_TIMEOUT, CANCELLED_TOOL_RESULT
@@ -99,4 +99,4 @@ def bash(cmd: str) -> str:
     output = "".join(out_chunks) + "".join(err_chunks)
     if proc.returncode != 0:
         output = f"[exit code {proc.returncode}]\n{output}"
-    return truncate(output.strip() or "(empty)")
+    return bound_output(output.strip() or "(empty)")

@@ -7,7 +7,7 @@ from pathlib import Path
 from langchain.tools import tool
 
 from nanocode_core.common.runtime import is_cancelled, workspace
-from nanocode_core.common.text import truncate
+from nanocode_core.common.text import bound_output
 from nanocode_core.safety import resolve_workspace_path
 from nanocode_core.settings import BASH_TIMEOUT, CANCELLED_TOOL_RESULT
 
@@ -66,4 +66,4 @@ def git_diff(staged: bool = False, path: str = "", context: int = 3) -> str:
     output = (proc.stdout or "").strip()
     if not output:
         return "(no uncommitted changes)"
-    return truncate(output)
+    return bound_output(output)

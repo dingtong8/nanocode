@@ -31,13 +31,16 @@ export const DEFAULT_CONTEXT: ContextUsage = {
   tokens: 0,
   window: 1_000_000,
   percent: 0,
-  auto_compact_percent: 40,
+  auto_compact_percent: 75,
+  soft_compact_percent: 65,
   messages: 0,
   has_summary: false,
   exact: false,
   input_tokens: 0,
   output_tokens: 0,
   cache_read: 0,
+  cache_creation: 0,
+  cache_hit_rate: 0,
 };
 
 /** 新会话的默认值(与后端 storage.DEFAULT_APPROVAL / DEFAULT_REASONING_EFFORT 一致) */

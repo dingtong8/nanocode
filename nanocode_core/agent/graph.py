@@ -15,13 +15,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
-from nanocode_core.agent import lessons, mcp, quality_gate, snapshots
+from nanocode_core.agent import lessons, mcp, offload, quality_gate, snapshots
 from nanocode_core.agent.compact import compact_node, needs_compaction
 from nanocode_core.agent.history import pending_tool_call
 from nanocode_core.agent.llm import llm_call
 from nanocode_core.agent.tools import tools, tools_by_name
 from nanocode_core.common.runtime import (
     begin_approval_interrupt,
+    current_session_id,
     end_approval_interrupt,
     evolution_mode,
     is_cancelled,
@@ -208,7 +209,29 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
             {"reason": "stopped by user", "node": "tool_node", "tool_call_id": tool_call["id"]}
         )
 
-    return {"messages": [ToolMessage(content=observation, tool_call_id=tool_call["id"])]}
+    # 大工具输出外部化到 data/scratch/<session>/<tool_call_id>.txt;历史只留摘要+路径,
+    # 模型需要完整内容时可用 read 按路径回读。写入失败时降级为有限截断并附原因。
+    if observation != CANCELLED_TOOL_RESULT:
+        try:
+            observation = offload.maybe_offload(
+                name,
+                observation,
+                session_id=thread_id or current_session_id(),
+                tool_call_id=str(tool_call.get("id") or ""),
+            )
+        except Exception as err:
+            from nanocode_core.common.text import middle_truncate
+
+            observation = (
+                middle_truncate(str(observation), 4000)
+                + f"\n[Output offload failed: {type(err).__name__}: {err}]"
+            )
+
+    return {
+        "messages": [
+            ToolMessage(content=observation, tool_call_id=tool_call["id"], name=name)
+        ]
+    }
 
 
 def verify_node(state: dict):

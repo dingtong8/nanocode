@@ -10,7 +10,7 @@ from langchain.tools import tool
 
 from nanocode_core import jobs
 from nanocode_core.common.runtime import evolution_mode, is_cancelled, workspace
-from nanocode_core.common.text import truncate
+from nanocode_core.common.text import bound_output
 from nanocode_core.safety import check_bash_command
 from nanocode_core.settings import CANCELLED_TOOL_RESULT
 
@@ -62,7 +62,7 @@ def job_start(cmd: str, name: str = "") -> str:
         head += f" (port {job.port})"
     first = job.tail(jobs.STARTUP_LOG_LINES).strip()
     if job.status != "running":
-        return truncate(
+        return bound_output(
             f"error: {head} but it exited immediately with code {job.exit_code}\n{first}"
         )
     body = f"{head}\npid={job.pid}"
@@ -72,7 +72,7 @@ def job_start(cmd: str, name: str = "") -> str:
         f"\n\nIt keeps running in the background. "
         f"Use job_logs('{job.id}') / job_stop('{job.id}') / job_list() to manage it."
     )
-    return truncate(body)
+    return bound_output(body)
 
 
 @tool
@@ -83,7 +83,7 @@ def job_list() -> str:
     items = jobs.JOBS.list(jobs.current_session())
     if not items:
         return "no background jobs"
-    return truncate("\n".join(_job_summary(job) for job in items))
+    return bound_output("\n".join(_job_summary(job) for job in items))
 
 
 @tool
@@ -107,7 +107,7 @@ def job_logs(job_id: str, lines: int = 50) -> str:
         + (f" exit={job.exit_code}" if job.exit_code is not None else "")
         + "]"
     )
-    return truncate(f"job {job.id} {status} {job.name}\n{text or '(no output yet)'}")
+    return bound_output(f"job {job.id} {status} {job.name}\n{text or '(no output yet)'}")
 
 
 @tool

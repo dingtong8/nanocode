@@ -91,6 +91,8 @@ class CompletionRequest(BaseModel):
     # 输入框当前文本与少量上下文;后端自行截断,不写入聊天历史
     input: str = Field(default="", max_length=100_000)
     context: str = Field(default="", max_length=100_000)
+    # 当前会话 ID(可空):仅用于把补全调用归属到会话统计,不写入聊天历史
+    session_id: str = Field(default="", max_length=100)
 
 
 class CodeWriteRequest(BaseModel):

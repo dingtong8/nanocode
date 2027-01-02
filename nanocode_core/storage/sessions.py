@@ -174,4 +174,10 @@ def delete_session(session_id: str) -> bool:
         checkpointer.delete_thread(session_id)
     except Exception:
         pass  # checkpointer 侧没有该 thread 时可能报错,忽略
+    try:
+        from nanocode_core.common import scratch
+
+        scratch.cleanup_session(session_id)
+    except Exception:
+        pass  # 清理外部化输出失败不影响会话删除
     return existed

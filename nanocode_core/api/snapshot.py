@@ -86,6 +86,14 @@ def context_brief(context: dict) -> dict:
         "has_summary": context["has_summary"],
         "window": context["window"],
         "auto_compact_percent": context["auto_compact_percent"],
+        "soft_compact_percent": context.get("soft_compact_percent"),
+        "max_input_tokens": context.get("max_input_tokens"),
+        "exact": context.get("exact", False),
+        "input_tokens": context.get("input_tokens", 0),
+        "output_tokens": context.get("output_tokens", 0),
+        "cache_read": context.get("cache_read", 0),
+        "cache_creation": context.get("cache_creation", 0),
+        "cache_hit_rate": context.get("cache_hit_rate", 0.0),
     }
 
 

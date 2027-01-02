@@ -6,41 +6,62 @@ from pathlib import Path
 from langchain.tools import tool
 
 from nanocode_core.common.runtime import is_cancelled, workspace
-from nanocode_core.common.text import rel_path, should_ignore, truncate
+from nanocode_core.common.scratch import resolve_scratch_path
+from nanocode_core.common.text import bound_output, rel_path, should_ignore
 from nanocode_core.safety import check_write_path, resolve_workspace_path
-from nanocode_core.settings import CANCELLED_TOOL_RESULT
+from nanocode_core.settings import CANCELLED_TOOL_RESULT, READ_DEFAULT_LINES
 
 
 # ---------------------------------------------------------------- 只读
 @tool
-def read(path: str, offset: int = 1, limit: int = 2000) -> str:
+def read(path: str, offset: int = 1, limit: int = READ_DEFAULT_LINES) -> str:
     """Read a text file and return line-numbered content.
 
+    Large files: use offset/limit to page through ranges instead of reading everything.
+    Outputs above the offload threshold are externalized by the graph with a path that
+    `read` can load again.
+
     Args:
-        path: File path relative to cwd
+        path: File path relative to cwd (or an externalized data/scratch output path)
         offset: 1-based line number to start from
-        limit: Maximum number of lines to return
+        limit: Maximum number of lines to return (default 400)
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     target, error = resolve_workspace_path(path)
     if error:
-        return f"error: {error}"
+        scratch_target = resolve_scratch_path(path)
+        if not scratch_target:
+            return f"error: {error}"
+        target = scratch_target
+    file = Path(target)
+    if not file.exists():
+        # 选定工作区不是项目根时,data/scratch/... 相对工作区不存在,回退到项目 scratch
+        scratch_target = resolve_scratch_path(path)
+        if scratch_target:
+            target = scratch_target
+            file = Path(target)
     try:
-        file = Path(target)
         lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return f"error: file not found: {path}"
     except IsADirectoryError:
         return f"error: {path} is a directory"
 
+    offset = max(1, int(offset or 1))
+    limit = max(1, int(limit or READ_DEFAULT_LINES))
     selected = lines[offset - 1 : offset - 1 + limit]
     if not selected:
-        return "(empty)"
+        return f"(empty; file has {len(lines)} lines)" if lines else "(empty)"
     numbered = [f"{offset + i}: {line}" for i, line in enumerate(selected)]
+    next_offset = offset - 1 + limit + 1
     if offset - 1 + limit < len(lines):
-        numbered.append(f"... [{len(lines) - (offset - 1 + limit)} more lines]")
-    return truncate("\n".join(numbered))
+        numbered.append(
+            f"... [{len(lines) - (offset - 1 + limit)} more lines; "
+            f"total {len(lines)} lines; next offset={next_offset}; "
+            "or pass a larger limit]"
+        )
+    return bound_output("\n".join(numbered))
 
 
 @tool
@@ -96,7 +117,7 @@ def grep(pattern: str, path: str = ".", include: str = "*") -> str:
 
     if not results:
         return f"no matches for /{pattern}/"
-    return truncate("\n".join(results))
+    return bound_output("\n".join(results))
 
 
 @tool
@@ -136,7 +157,7 @@ def glob(pattern: str, path: str = ".") -> str:
         return f"no files match {pattern}"
 
     matches.sort(key=lambda f: f.stat().st_mtime, reverse=True)
-    return truncate("\n".join(rel_path(f, cwd) for f in matches))
+    return bound_output("\n".join(rel_path(f, cwd) for f in matches))
 
 
 # ---------------------------------------------------------------- 写入

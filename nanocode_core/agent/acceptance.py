@@ -488,6 +488,55 @@ def run_mock_model_smoke(project_root: str = PROJECT_ROOT) -> dict:
         if not ok or not session_id:
             return {"ok": False, "checks": checks}
 
+        # 1b) 用量链路:流式最终 usage -> token_usage -> 日/周/月/年统计非零
+        usage_detail: dict[str, dict] = {}
+        usage_ok = True
+        for gran in ("day", "week", "month", "year"):
+            st, raw = _request(
+                "GET", f"{base}/api/usage/stats?granularity={gran}"
+            )
+            data = _parse_json(raw) or {}
+            buckets = data.get("buckets") or []
+            tokens_sum = sum(int(b.get("total_tokens") or 0) for b in buckets)
+            calls_sum = sum(int(b.get("call_count") or 0) for b in buckets)
+            usage_detail[gran] = {
+                "status": st,
+                "ok": data.get("ok"),
+                "tokens": tokens_sum,
+                "calls": calls_sum,
+                "buckets": len(buckets),
+            }
+            usage_ok = usage_ok and st == 200 and data.get("ok") is True and tokens_sum > 0 and calls_sum > 0
+        checks.append(
+            _check(
+                "mock LLM: token_usage persisted and stats buckets non-zero (day/week/month/year)",
+                usage_ok,
+                str(usage_detail),
+            )
+        )
+        st, raw = _request("GET", f"{base}/api/usage/summary")
+        summary = _parse_json(raw) or {}
+        checks.append(
+            _check(
+                "mock LLM: usage summary reflects recorded call",
+                st == 200
+                and summary.get("ok") is True
+                and int(summary.get("total_tokens") or 0) > 0
+                and int(summary.get("call_count") or 0) >= 1
+                and summary.get("incomplete_calls") == 0
+                and summary.get("unknown_calls") == 0
+                and int(summary.get("reasoning_tokens") or 0) > 0
+                and summary.get("main_calls") == 1
+                and summary.get("aux_calls") == 0
+                and (summary.get("call_type_counts") or {}).get("chat") == 1
+                and bool((summary.get("pricing") or {}).get("model")),
+                f"status={st} total_tokens={summary.get('total_tokens')} "
+                f"calls={summary.get('call_count')} main={summary.get('main_calls')} "
+                f"aux={summary.get('aux_calls')} reasoning={summary.get('reasoning_tokens')} "
+                f"model={(summary.get('pricing') or {}).get('model')}",
+            )
+        )
+
         # 2) 审批开关同步 + 拒绝 / 批准
         state_status, raw = _request(
             "POST",

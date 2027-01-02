@@ -15,7 +15,7 @@ from langchain.tools import tool
 
 from nanocode_core import config
 from nanocode_core.common.runtime import is_cancelled
-from nanocode_core.common.text import truncate
+from nanocode_core.common.text import bound_output
 from nanocode_core.settings import (
     CANCELLED_TOOL_RESULT,
     WEB_RETRIES,
@@ -158,7 +158,7 @@ def web_search(
             lines.append(f"   summary: {item['summary']}")
         if need_content and item.get("content"):
             lines.append(f"   content: {item['content']}")
-    return truncate("\n".join(lines))
+    return bound_output("\n".join(lines))
 
 
 def _item_meta(item: dict) -> list[str]:
@@ -197,4 +197,4 @@ def web_fetch(url: str) -> str:
         return f"error: no content could be extracted from {url}"
     title = (data.get("title") or "").strip()
     header = f"# {title}\n{url}" if title else url
-    return truncate(f"{header}\n\n{content}")
+    return bound_output(f"{header}\n\n{content}")

@@ -25,6 +25,8 @@ type Props = {
   completionEnabled: boolean;
   /** 少量上下文(最近助手回复),只用于补全语气,不进聊天历史 */
   completionContext: string;
+  /** 当前会话 ID(可空),仅用于把输入补全调用归属到会话统计 */
+  sessionId?: string;
 };
 
 export function Composer(props: Props) {
@@ -41,6 +43,7 @@ export function Composer(props: Props) {
     props.input,
     props.completionEnabled && !busy && props.images.length === 0 && cursorAtEnd && !composing,
     props.completionContext,
+    props.sessionId ?? "",
   );
 
   const syncCursor = (el: HTMLTextAreaElement) => {

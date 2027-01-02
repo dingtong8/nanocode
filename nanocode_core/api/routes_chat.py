@@ -237,11 +237,16 @@ def completion(req: CompletionRequest):
 
     def run() -> None:
         try:
-            response = llm.completion_model().invoke(
+            from nanocode_core.agent.usage import invoke_with_usage
+
+            response = invoke_with_usage(
+                llm.completion_model(),
                 [
                     SystemMessage(content=COMPLETION_SYSTEM_PROMPT),
                     HumanMessage(content=user_prompt),
-                ]
+                ],
+                session_id=req.session_id.strip()[:100],
+                call_type="input_completion",
             )
             result["text"] = message_text(response.content)
         except Exception:

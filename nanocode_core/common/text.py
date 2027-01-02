@@ -7,7 +7,7 @@ from typing import Any
 
 from langchain.messages import AIMessage, AnyMessage
 
-from nanocode_core.settings import IGNORE_DIRS, MAX_OUTPUT
+from nanocode_core.settings import IGNORE_DIRS, MAX_OUTPUT, TOOL_OUTPUT_HARD_MAX_CHARS
 
 # 实测 deepseek-flash 的分词比(每 1k 字符的 token 数):中文 523、英文 156、代码 253、
 # JSON 344、纯数字 454。这里按字符类别取偏保守(偏高)的权重——宁可早一点触发压缩。
@@ -28,8 +28,13 @@ def middle_truncate(text: str, limit: int) -> str:
 
 
 def truncate(text: str) -> str:
-    """截断过长的输出,保留头尾"""
+    """截断过长的输出,保留头尾(流式兜底/兼容)"""
     return middle_truncate(text, MAX_OUTPUT)
+
+
+def bound_output(text: str) -> str:
+    """工具原始输出的硬上限;超过的部分会在图节点外部化前截断并标记。"""
+    return middle_truncate(text, TOOL_OUTPUT_HARD_MAX_CHARS)
 
 
 def should_ignore(parts) -> bool:

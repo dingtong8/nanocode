@@ -36,6 +36,9 @@ type Props = {
   /** CodeDock 代码面板开关 */
   codeOpen: boolean;
   onToggleCode: () => void;
+  /** Token 与费用统计页面开关 */
+  statsOpen: boolean;
+  onToggleStats: () => void;
 };
 
 export function HeaderBar(props: Props) {
@@ -84,6 +87,15 @@ export function HeaderBar(props: Props) {
             <CodeIcon />
             <span>代码面板</span>
             <span className="segment-state">{props.codeOpen ? "开" : "关"}</span>
+          </button>
+          <button
+            className={`segment-btn ${props.statsOpen ? "active" : ""}`}
+            onClick={props.onToggleStats}
+            aria-pressed={props.statsOpen}
+            title="打开 Token 与费用统计页面"
+          >
+            <StatsIcon />
+            <span>统计</span>
           </button>
         </div>
 
@@ -219,6 +231,14 @@ function ServerIcon() {
       <rect x="2" y="2.5" width="12" height="4" rx="1" />
       <rect x="2" y="9.5" width="12" height="4" rx="1" />
       <path d="M4.5 4.5h.01M4.5 11.5h.01" />
+    </Icon>
+  );
+}
+
+function StatsIcon() {
+  return (
+    <Icon>
+      <path d="M2.5 13V8.5M6 13V4.5M9.5 13V7M13 13V2.5" />
     </Icon>
   );
 }

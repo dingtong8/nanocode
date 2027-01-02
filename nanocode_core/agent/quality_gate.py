@@ -16,11 +16,17 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from nanocode_core.common.runtime import emit_event, is_cancelled, workspace
+from nanocode_core.common.runtime import (
+    current_session_id,
+    emit_event,
+    is_cancelled,
+    workspace,
+)
 from nanocode_core.settings import (
     VERIFY_CMD_TIMEOUT,
     VERIFY_KEY_LINES,
@@ -246,7 +252,21 @@ def _missing_executable(argv: list[str]) -> bool:
     return shutil.which(executable) is None
 
 
-def _run_one(spec: GateCommand, timeout: int) -> dict:
+def _offload_log(output: str, label: str, session_id: str) -> str:
+    """把完整命令输出写入会话 scratch,返回可读路径;没有会话上下文或失败时返回空串。"""
+    if not session_id or not output:
+        return ""
+    try:
+        from nanocode_core.common import scratch
+
+        name = f"quality_{int(time.time() * 1000)}_{abs(hash(label)) % 100000}.txt"
+        path, _ = scratch.write_scratch(session_id, name, output)
+        return path
+    except Exception:
+        return ""
+
+
+def _run_one(spec: GateCommand, timeout: int, session_id: str = "") -> dict:
     base = {
         "command": spec.label,
         "cwd": spec.cwd,
@@ -257,6 +277,7 @@ def _run_one(spec: GateCommand, timeout: int) -> dict:
         "key_lines": [],
         "output_preview": "",
         "truncated": False,
+        "log_path": "",
     }
     if _missing_executable(spec.argv):
         if spec.source == "auto":
@@ -301,6 +322,9 @@ def _run_one(spec: GateCommand, timeout: int) -> dict:
 
     bounded, truncated = _truncate_bytes(output, VERIFY_OUTPUT_MAX_BYTES)
     preview, _ = _truncate_bytes(bounded, VERIFY_OUTPUT_PREVIEW_CHARS)
+    log_path = ""
+    if exit_code != 0 or len(output) > VERIFY_OUTPUT_PREVIEW_CHARS:
+        log_path = _offload_log(output, spec.label, session_id)
     return {
         **base,
         "ok": exit_code == 0,
@@ -309,6 +333,7 @@ def _run_one(spec: GateCommand, timeout: int) -> dict:
         "key_lines": _key_lines(bounded),
         "output_preview": preview.strip(),
         "truncated": truncated,
+        "log_path": log_path,
     }
 
 
@@ -341,6 +366,8 @@ def _format_summary(result: dict) -> str:
                     lines.append(f"    {line}")
             if cmd.get("truncated"):
                 lines.append("    (output truncated)")
+            if cmd.get("log_path"):
+                lines.append(f"    full log: {cmd['log_path']}")
     text = "\n".join(lines)
     if len(text) > VERIFY_SUMMARY_MAX_CHARS:
         text = text[: VERIFY_SUMMARY_MAX_CHARS - 32].rstrip() + "\n... [summary truncated]"
@@ -422,11 +449,12 @@ def run_quality_gate(
         return result
 
     timeout = int(config.get("timeout") or VERIFY_CMD_TIMEOUT)
+    session_id = current_session_id()
     results: list[dict] = []
     for spec in commands:
         if is_cancelled():
             break
-        results.append(_run_one(spec, timeout))
+        results.append(_run_one(spec, timeout, session_id))
     failed = [cmd for cmd in results if not cmd.get("ok")]
     result = {
         "ok": not failed,

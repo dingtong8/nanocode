@@ -3,6 +3,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { HeaderBar } from "../frontend/src/components/HeaderBar";
 import CodeDock from "../frontend/src/components/CodeDock";
+import UsageStats, {
+  MAX_CHART_POINTS,
+  downsampleBuckets,
+} from "../frontend/src/components/UsageStats";
 import { Composer } from "../frontend/src/components/Composer";
 import { CodeApiError, saveCodeFile, setApprovalMode } from "../frontend/src/api";
 import { highlightText, languageForPath } from "../frontend/src/utils/highlight";
@@ -33,7 +37,7 @@ export async function runSmoke(): Promise<Check[]> {
         tokens: 33300,
         window: 1_000_000,
         percent: 3.3,
-        auto_compact_percent: 40,
+        auto_compact_percent: 75,
         messages: 2,
         has_summary: false,
         exact: true,
@@ -60,18 +64,22 @@ export async function runSmoke(): Promise<Check[]> {
       onToggleCompact={() => {}}
       codeOpen={false}
       onToggleCode={() => {}}
+      statsOpen={false}
+      onToggleStats={() => {}}
     />,
   );
   checks.push(
     checkHtml("HeaderBar renders key controls", headerHtml, [
       "服务",
       "代码面板",
+      "统计",
       "人工审批：关",
       "自进化：关",
       "详细模式：开",
       "思考",
       "3.3%",
       "压缩上下文",
+      "缓存命中",
     ]),
   );
 
@@ -114,6 +122,62 @@ export async function runSmoke(): Promise<Check[]> {
       "未选择文件",
     ]),
   );
+
+  const statsHtml = renderToStaticMarkup(<UsageStats onClose={() => {}} />);
+  checks.push(
+    checkHtml("UsageStats renders overview, granularity control, empty state and table headers", statsHtml, [
+      "Token 与费用统计",
+      "日",
+      "周",
+      "月",
+      "年",
+      "总 Token",
+      "总费用",
+      "缓存命中率",
+      "调用次数",
+      "主对话",
+      "辅助调用",
+      "费用为按公开价目表估算，仅供参考，最终以 DeepSeek 控制台实际账单为准。",
+      "统计区间：最近 30 天（按日）",
+      "会话范围：全部会话",
+      "当前会话",
+      "全部会话",
+      "暂无用量记录",
+      "发起对话或使用输入补全后，这里会自动记录 Token 消耗。",
+      "时间",
+      "会话",
+      "调用类型",
+      "模型",
+      "输入",
+      "输出",
+      "缓存命中",
+      "费用",
+    ]),
+  );
+
+  const syntheticBuckets = Array.from({ length: 180 }, (_, i) => ({
+    bucket: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
+    prompt_tokens: 100 + i,
+    completion_tokens: 20 + i,
+    cache_hit_tokens: 30 + i,
+    cache_miss_tokens: 70,
+    reasoning_tokens: 10,
+    total_tokens: 120 + 2 * i,
+    cost: 0.01 * (i + 1),
+    call_count: 1,
+  }));
+  const sampled = downsampleBuckets(syntheticBuckets);
+  const totalTokens = syntheticBuckets.reduce((sum, item) => sum + item.total_tokens, 0);
+  const sampledTokens = sampled.reduce((sum, item) => sum + item.total_tokens, 0);
+  checks.push({
+    name: "UsageStats downsamples chart buckets to max 60 points without losing totals",
+    ok:
+      sampled.length <= MAX_CHART_POINTS &&
+      sampled.length > 0 &&
+      sampledTokens === totalTokens &&
+      downsampleBuckets(syntheticBuckets.slice(0, 10)).length === 10,
+    detail: `points=${sampled.length}, tokens=${sampledTokens}/${totalTokens}`,
+  });
 
   const pyHtml = highlightText("def greet(name):\n    return name\n", languageForPath("demo.py"));
   checks.push({

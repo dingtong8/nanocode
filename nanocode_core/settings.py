@@ -12,10 +12,26 @@ DEFAULT_REASONING_EFFORT = "high"  # 与 DeepSeek 的默认一致
 
 # 工作区与工具输出约束
 DEFAULT_CWD = os.getcwd()  # 默认工作区:进程启动目录;web 端可按会话指定别的目录
-MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文
+MAX_OUTPUT = 30_000  # 流式展示/兜底上限(模型上下文由外部化阈值单独控制)
 STREAM_TOOL_RESULT_MAX_CHARS = MAX_OUTPUT  # 流式 tool_end 事件的工具结果兜底上限
 BASH_TIMEOUT = 30  # bash 命令超时(秒)
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
+
+# Token 优化:工具输出外部化(写入项目 data/scratch/<session>/<tool_call>.txt)
+TOOL_OUTPUT_OFFLOAD_CHARS = 4000  # 超过该字符数的工具结果只在历史保留摘要 + 路径
+TOOL_OUTPUT_PREVIEW_CHARS = 500  # 通用摘要保留的输出开头字符数
+TOOL_OUTPUT_SUMMARY_MAX_CHARS = 2000  # 外部化摘要总长度上限(不含路径头)
+TOOL_OUTPUT_HARD_MAX_CHARS = 200_000  # 工具原始输出硬上限(超出截断后再外部化)
+BASH_SUMMARY_LAST_LINES = 20  # bash 大输出摘要保留的最后行数
+GREP_SUMMARY_MAX_PATHS = 50  # grep/glob 大输出摘要最多列出的路径数
+TOOL_OFFLOAD_MAX_FILES = 200  # 每会话 scratch 文件数量上限(淘汰最旧)
+TOOL_OFFLOAD_MAX_BYTES = 20 * 1024 * 1024  # 每会话 scratch 总字节上限
+
+# Microcompact / 完整压缩
+MICROCOMPACT_KEEP_TOOL_RESULTS = 6  # 最近 N 条工具结果保持完整
+MICROCOMPACT_MIN_CHARS = 1000  # 更早且超过该长度的工具结果压成一行 stub
+KEEP_RECENT_TURNS = 2  # 压缩时至少保留最近 N 个完整用户轮次
+READ_DEFAULT_LINES = 400  # read 工具默认返回行数(大文件按 offset/limit 分段)
 
 # 上下文管理:窗口大小、自动压缩阈值、压缩策略
 CONTEXT_WINDOW_ENV = "NANOCODE_CONTEXT_WINDOW"  # 可用环境变量覆盖模型上下文窗口
@@ -33,7 +49,24 @@ def _context_window() -> int:
 
 
 CONTEXT_WINDOW = _context_window()
-AUTO_COMPACT_RATIO = 0.4  # 用到窗口的 40% 时自动压缩历史
+AUTO_COMPACT_RATIO = 0.75  # 用到窗口的 75% 时触发完整压缩
+SOFT_COMPACT_RATIO = 0.65  # 软预算:接近窗口时更激进地微压缩旧工具结果
+MAX_INPUT_TOKENS_ENV = "NANOCODE_MAX_INPUT_TOKENS"  # 可配置单轮最大输入 Token
+
+
+def _max_input_tokens() -> int:
+    """单轮最大输入 Token 预算;未配置时取窗口的 90%。"""
+    raw = (os.environ.get(MAX_INPUT_TOKENS_ENV) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value > 0:
+        return value
+    return max(1, int(CONTEXT_WINDOW * 0.9))
+
+
+MAX_INPUT_TOKENS = _max_input_tokens()
 KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(按完整分组切)
 KEEP_RECENT_TOKENS = 150_000  # 自动压缩后保留的近期上下文 token 下限
 KEEP_RECENT_MANUAL_MESSAGES = 4  # 手动压缩保留得更少,否则刚聊几轮点压缩等于没压
@@ -76,7 +109,8 @@ SUBAGENT_DEFAULT_STEPS = 8
 SUBAGENT_MAX_STEPS = 20
 SUBAGENT_DEFAULT_TIMEOUT = 60.0  # 秒
 SUBAGENT_MAX_TIMEOUT = 300.0
-SUBAGENT_RESULT_MAX_CHARS = 8000  # 返回给主 Agent 的结果上限
+SUBAGENT_RESULT_MAX_CHARS = 2000  # 返回给主 Agent 的摘要硬上限(超出外部化)
+SUBAGENT_FULL_RESULT_MAX_CHARS = 20_000  # 子代理完整结果保留上限(用于外部化回查)
 SUBAGENT_TOOL_RESULT_MAX_CHARS = 6000  # 子代理内部单次工具结果上限
 
 # MCP 客户端(仅 stdio;配置文件固定在项目根目录内,不读取用户主目录)

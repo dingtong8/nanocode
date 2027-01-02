@@ -15,8 +15,10 @@ from langgraph.types import Command
 from nanocode_core.agent import RECURSION_LIMIT, agent, review, verify
 from nanocode_core.common.runtime import (
     reset_review_mode,
+    reset_session_id,
     reset_verify_command,
     set_review_mode,
+    set_session_id,
     set_verify_command,
     workspace,
 )
@@ -95,6 +97,8 @@ def new_thread() -> tuple[str, RunnableConfig]:
 
 def run_once(input_state: Any, config: RunnableConfig) -> dict | None:
     """跑一轮并逐个处理人工审批;Ctrl+C 时保留 checkpoint 并返回 None。"""
+    thread_id = str(((config or {}).get("configurable") or {}).get("thread_id") or "")
+    token = set_session_id(thread_id)
     try:
         result = agent.invoke(input_state, config=config)
         while (request := pending_approval_of(result)) is not None:
@@ -105,6 +109,8 @@ def run_once(input_state: Any, config: RunnableConfig) -> dict | None:
     except KeyboardInterrupt:
         print("\n⏸ 已暂停(检查点已保存)。输入 /resume 继续,/c 清空,/q 退出。")
         return None
+    finally:
+        reset_session_id(token)
 
 
 def main() -> None:

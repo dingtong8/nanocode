@@ -339,6 +339,123 @@ export async function detectEnvKey(): Promise<{
   return res.json();
 }
 
+// ------------------------------------------------------------------ Token 用量统计
+
+export type UsageGranularity = "day" | "week" | "month" | "year";
+
+export type UsageCallType =
+  | "chat"
+  | "title"
+  | "input_completion"
+  | "compact"
+  | "subagent"
+  | "review"
+  | "verify"
+  | "other";
+
+export type UsageBucket = {
+  bucket: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_hit_tokens: number;
+  cache_miss_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  cost: number;
+  call_count: number;
+};
+
+export type UsagePricing = {
+  model: string;
+  requested_model?: string;
+  fallback?: boolean;
+  currency: string;
+  unit: string;
+  period: "peak" | "off_peak";
+  rates: {
+    peak: { cache_hit: number; cache_miss: number; output: number };
+    off_peak: { cache_hit: number; cache_miss: number; output: number };
+  };
+};
+
+export type UsageSummary = {
+  total_tokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_hit_tokens: number;
+  cache_miss_tokens: number;
+  reasoning_tokens: number;
+  cache_hit_rate: number;
+  call_count: number;
+  main_calls: number;
+  aux_calls: number;
+  call_type_counts: Record<string, number>;
+  incomplete_calls?: number;
+  unknown_calls?: number;
+  total_cost: number;
+  cost: number;
+  session_id?: string;
+  model: string;
+  pricing: UsagePricing;
+};
+
+export type UsageRecentItem = {
+  id: number;
+  session_id: string;
+  created_at: string;
+  model: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cache_hit_tokens: number;
+  cache_miss_tokens: number;
+  total_tokens: number;
+  cost: number;
+  reasoning_tokens?: number;
+  call_type?: UsageCallType;
+  status?: "complete" | "incomplete" | "unknown";
+};
+
+export async function fetchUsageStats(
+  granularity: UsageGranularity,
+  from = "",
+  to = "",
+  sessionId = "",
+): Promise<{ granularity: UsageGranularity; from: string; to: string; buckets: UsageBucket[] }> {
+  const query = new URLSearchParams({ granularity });
+  if (from) query.set("from", from);
+  if (to) query.set("to", to);
+  if (sessionId) query.set("session_id", sessionId);
+  const data = await getJson<
+    { ok?: boolean; error?: string; granularity?: UsageGranularity; from?: string; to?: string; buckets?: UsageBucket[] }
+  >(`/api/usage/stats?${query.toString()}`);
+  if (data.ok === false) throw new Error(data.error || "加载用量趋势失败");
+  return {
+    granularity: data.granularity ?? granularity,
+    from: data.from ?? from,
+    to: data.to ?? to,
+    buckets: data.buckets ?? [],
+  };
+}
+
+export async function fetchUsageSummary(sessionId = ""): Promise<UsageSummary> {
+  const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const data = await getJson<UsageSummary & { ok?: boolean; error?: string }>(
+    `/api/usage/summary${query}`,
+  );
+  if (data.ok === false) throw new Error(data.error || "加载用量概览失败");
+  return data;
+}
+
+export async function fetchUsageRecent(limit = 50, sessionId = ""): Promise<UsageRecentItem[]> {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (sessionId) query.set("session_id", sessionId);
+  const data = await getJson<{ ok?: boolean; error?: string; items?: UsageRecentItem[] }>(
+    `/api/usage/recent?${query.toString()}`,
+  );
+  if (data.ok === false) throw new Error(data.error || "加载最近调用失败");
+  return data.items ?? [];
+}
+
 // ------------------------------------------------------------------ 后台任务(服务)
 
 /** 后台任务(服务)列表:sessionId 为空 = 列全部 */
@@ -602,12 +719,13 @@ export async function fetchInputCompletion(
   input: string,
   context: string,
   signal?: AbortSignal,
+  sessionId = "",
 ): Promise<string> {
   try {
     const res = await fetch("/api/completion", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input, context }),
+      body: JSON.stringify({ input, context, session_id: sessionId }),
       signal,
     });
     if (!res.ok) return "";

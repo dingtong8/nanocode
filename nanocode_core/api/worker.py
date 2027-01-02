@@ -35,6 +35,7 @@ from nanocode_core.common.runtime import (
     reset_evolution_mode,
     reset_reasoning_effort,
     reset_review_mode,
+    reset_session_id,
     reset_stop_event,
     reset_verify_command,
     reset_workspace,
@@ -43,6 +44,7 @@ from nanocode_core.common.runtime import (
     set_evolution_mode,
     set_reasoning_effort,
     set_review_mode,
+    set_session_id,
     set_stop_event,
     set_verify_command,
     set_workspace,
@@ -309,6 +311,8 @@ def agent_worker(
             (set_review_mode, reset_review_mode, (review,)),
             # /verify 斜杠命令(普通模式独立验收)
             (set_verify_command, reset_verify_command, (verify_request, verify_ui)),
+            # 当前会话 id:供工具输出外部化/质量门禁日志/子代理输出落到会话专属目录
+            (set_session_id, reset_session_id, (session.session_id,)),
         ]
         for setter, resetter, args in context_sets:
             tokens.append((resetter, setter(*args)))

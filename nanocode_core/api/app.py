@@ -17,6 +17,7 @@ from nanocode_core.api import (
     routes_config,
     routes_jobs,
     routes_sessions,
+    routes_usage,
 )
 from nanocode_core.common.runtime import is_loopback_address
 
@@ -90,7 +91,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for module in (routes_config, routes_sessions, routes_chat, routes_jobs, routes_code):
+for module in (
+    routes_config,
+    routes_sessions,
+    routes_chat,
+    routes_jobs,
+    routes_code,
+    routes_usage,
+):
     app.include_router(module.router)
 
 DIST_DIR = find_dist()

@@ -15,13 +15,14 @@ from langchain.messages import (
     SystemMessage,
     ToolMessage,
 )
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import interrupt
 
-from nanocode_core.agent.history import split_history
+from nanocode_core.agent.history import microcompact_messages, split_history
 from nanocode_core.agent.llm import summary_model
 from nanocode_core.agent.usage import context_usage
-from nanocode_core.common.runtime import is_cancelled
+from nanocode_core.common.runtime import current_session_id, is_cancelled
 from nanocode_core.common.text import image_blocks, message_text, middle_truncate
 from nanocode_core.settings import (
     AUTO_COMPACT_RATIO,
@@ -30,6 +31,7 @@ from nanocode_core.settings import (
     KEEP_RECENT_MANUAL_TOKENS,
     KEEP_RECENT_MESSAGES,
     KEEP_RECENT_TOKENS,
+    MAX_INPUT_TOKENS,
     SUMMARY_INPUT_MAX_CHARS,
     SUMMARY_MSG_MAX_CHARS,
 )
@@ -49,16 +51,23 @@ Write the summary in the same language the user writes in. Use exactly these sec
 What the user is trying to accomplish overall, plus any constraints or preferences stated.
 
 ## DECISIONS & FINDINGS
-Choices made and why; root causes found; approaches rejected and why.
+Key choices made and why; root causes found; approaches rejected and why.
 
 ## FILES & ARTIFACTS
-Files read/written/edited and what was done to each; commands run and their key output.
+Completed file modifications (exact paths and what changed), files read, commands run and
+their key results.
 
 ## CURRENT STATE
-Where things stand right now: what works, what is broken, what was in progress.
+Where things stand right now: what works, what is broken, what is in progress, and any
+unresolved problems or open questions.
 
 ## NEXT STEPS
-Concrete remaining steps to finish the task.
+Concrete remaining steps / todo items to finish the task.
+
+Important:
+- Preserve every externalized tool-output reference (`data/scratch/...`) and tool call ID
+  mentioned in the messages below, so the model can re-read the full output later if needed.
+- Do not invent anything that is not in the conversation.
 
 Output only the summary, with no preamble or closing remarks."""
 
@@ -122,40 +131,50 @@ def summarize(messages: list[AnyMessage], existing_summary: str, focus: str) -> 
     parts.append("## Messages to summarize\n\n" + render_for_summary(messages))
     prompt = [SystemMessage(content=SUMMARY_PROMPT), HumanMessage(content="\n\n".join(parts))]
 
-    # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止
-    stream = summary_model().stream(prompt)
-    full: Any = None
-    try:
-        for chunk in stream:
-            full = chunk if full is None else full + chunk
-            if is_cancelled():
-                interrupt({"reason": "stopped by user", "node": "compact_node"})
-    finally:
-        close = getattr(stream, "close", None)
-        if close:
-            close()
-    if is_cancelled():
-        interrupt({"reason": "stopped by user", "node": "compact_node"})
+    # 摘要是一次较长的模型调用:自己消费流式 chunk 以便随时响应停止;
+    # 统一经 stream_with_usage 记录 API usage(中止/断流标记 incomplete)
+    from nanocode_core.agent.usage import stream_with_usage
+
+    def _check_cancel(_chunk=None) -> None:
+        if is_cancelled():
+            interrupt({"reason": "stopped by user", "node": "compact_node"})
+
+    full = stream_with_usage(
+        summary_model(),
+        prompt,
+        session_id=current_session_id(),
+        call_type="compact",
+        on_chunk=_check_cancel,
+        before_finalize=_check_cancel,
+    )
     return message_text(full.content if full is not None else "").strip()
 
 
 # ---------------------------------------------------------------- 压缩节点
 def needs_compaction(state: Mapping[str, Any]) -> bool:
-    """是否需要压缩:手动请求一定有;自动压缩要求有可压缩的历史且用量超过阈值"""
+    """是否需要压缩:手动请求一定有;自动压缩要求有可压缩的历史且超过预算阈值。
+
+    先估算微压缩(把旧的大工具结果一行化,不调用 LLM)后的用量,避免过早触发
+    昂贵的完整摘要;完整压缩阈值取窗口 75% 与单轮最大输入 Token 预算的较小值。
+    """
     if state.get("compact_request") is not None:
         return True
     messages = state["messages"]
-    to_summarize, _ = split_history(messages)
+    compacted, _ = microcompact_messages(messages, persist=False)
+    to_summarize, _ = split_history(compacted)
     if not to_summarize:
         return False
-    usage = context_usage(messages, state.get("summary") or "", state.get("compaction"))
-    return usage["tokens"] >= CONTEXT_WINDOW * AUTO_COMPACT_RATIO
+    summary = state.get("summary") or ""
+    usage = context_usage(compacted, summary, state.get("compaction"))
+    limit = min(CONTEXT_WINDOW * AUTO_COMPACT_RATIO, MAX_INPUT_TOKENS)
+    return usage["tokens"] >= limit
 
 
-def compact_node(state: dict) -> dict:
+def compact_node(state: dict, config: RunnableConfig | None = None) -> dict:
     """压缩历史:旧消息交给模型生成摘要,只保留最近若干条原文。
 
-    - 自动压缩:用量达到 AUTO_COMPACT_RATIO 时由路由进入,压缩完继续本轮(llm_call)
+    - 进入完整压缩前先做本地微压缩:旧的大工具结果替换为一行 stub(保留外部化路径)
+    - 自动压缩:用量达到阈值时由路由进入,压缩完继续本轮(llm_call)
     - 手动压缩:compact_request 来自 /api/compact(可带 focus),压缩完直接结束
     """
     if is_cancelled():
@@ -167,9 +186,14 @@ def compact_node(state: dict) -> dict:
     messages = state["messages"]
     summary = state.get("summary") or ""
     before = context_usage(messages, summary, state.get("compaction"))
+    thread_id = str(((config or {}).get("configurable") or {}).get("thread_id") or "")
+    session_id = thread_id or current_session_id()
+    compacted_messages, _changed = microcompact_messages(
+        messages, session_id, persist=True
+    )
 
     to_summarize, kept = split_history(
-        messages,
+        compacted_messages,
         keep_messages=KEEP_RECENT_MANUAL_MESSAGES if manual else KEEP_RECENT_MESSAGES,
         keep_tokens=KEEP_RECENT_MANUAL_TOKENS if manual else KEEP_RECENT_TOKENS,
     )

@@ -132,6 +132,60 @@ _conn.execute(
     )
     """
 )
+# 每次 LLM 调用的 token 用量与估算费用(统计页面数据源;created_at 为北京时间 ISO 字符串;
+# status: complete=收到 API usage / incomplete=中止断流只拿到部分 / unknown=响应缺 usage;
+# call_type: chat/title/input_completion/compact/subagent/review/verify/other;
+# reasoning_tokens 为 API 报告的思考 Token 明细,completion_tokens 为已含思考的计费输出)
+_conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS token_usage (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_hit_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        cost REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'complete',
+        call_type TEXT NOT NULL DEFAULT 'other'
+    )
+    """
+)
+# 旧库迁移:usage 完整性状态 / 思考 Token / 调用来源分类字段
+_usage_columns = {
+    row["name"] for row in _conn.execute("PRAGMA table_info(token_usage)").fetchall()
+}
+if "status" not in _usage_columns:
+    _conn.execute(
+        "ALTER TABLE token_usage ADD COLUMN status TEXT NOT NULL DEFAULT 'complete'"
+    )
+if "reasoning_tokens" not in _usage_columns:
+    _conn.execute(
+        "ALTER TABLE token_usage ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0"
+    )
+if "call_type" not in _usage_columns:
+    _conn.execute(
+        "ALTER TABLE token_usage ADD COLUMN call_type TEXT NOT NULL DEFAULT 'other'"
+    )
+    # 旧数据按既有约定回填:session_id 为空的是输入补全,其余为聊天调用
+    _conn.execute(
+        "UPDATE token_usage SET call_type = "
+        "CASE WHEN session_id = '' THEN 'input_completion' ELSE 'chat' END "
+        "WHERE call_type = 'other'"
+    )
+_conn.execute(
+    "CREATE INDEX IF NOT EXISTS idx_token_usage_created_at ON token_usage (created_at)"
+)
+_conn.execute(
+    "CREATE INDEX IF NOT EXISTS idx_token_usage_session ON token_usage (session_id)"
+)
+_conn.execute(
+    "CREATE INDEX IF NOT EXISTS idx_token_usage_session_created "
+    "ON token_usage (session_id, created_at)"
+)
 # 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
 # 由 checkpoint 的挂起任务状态决定是否真正可恢复。
 _conn.execute(

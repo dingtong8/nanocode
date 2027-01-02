@@ -16,6 +16,15 @@ from nanocode_core.api.app import app  # noqa: F401 - uvicorn 加载本模块的
 
 _SLEEP_SECONDS = 1.2
 
+# 确定性 API usage 字段:让验收链路覆盖「流式最终 usage chunk -> token_usage 落库 -> 统计 API」
+_MOCK_USAGE = {
+    "input_tokens": 120,
+    "output_tokens": 12,
+    "total_tokens": 132,
+    "input_token_details": {"cache_read": 100},
+    "output_token_details": {"reasoning": 8},
+}
+
 
 class FakeModel:
     """按最后一条 Human/Tool 消息返回固定脚本的流式假模型。"""
@@ -42,7 +51,11 @@ class FakeModel:
                 if "rejected" in result
                 else f"mock-final: {result[:120]}"
             )
-            yield AIMessageChunk(content=text, id=f"mock-{uuid.uuid4().hex[:8]}")
+            yield AIMessageChunk(
+                content=text,
+                id=f"mock-{uuid.uuid4().hex[:8]}",
+                usage_metadata=dict(_MOCK_USAGE),
+            )
             return
 
         content = str(getattr(last, "content", "") or "")
@@ -53,13 +66,18 @@ class FakeModel:
             code = f"import time; time.sleep({_SLEEP_SECONDS}); print('resumed-ok')"
             yield self._tool_chunk(f'"{sys.executable}" -c "{code}"')
             return
-        yield AIMessageChunk(content="Hello from mock model", id=f"mock-{uuid.uuid4().hex[:8]}")
+        yield AIMessageChunk(
+            content="Hello from mock model",
+            id=f"mock-{uuid.uuid4().hex[:8]}",
+            usage_metadata=dict(_MOCK_USAGE),
+        )
 
     @staticmethod
     def _tool_chunk(cmd: str) -> AIMessageChunk:
         return AIMessageChunk(
             content="",
             id=f"mock-{uuid.uuid4().hex[:8]}",
+            usage_metadata=dict(_MOCK_USAGE),
             tool_call_chunks=[
                 {
                     "name": "bash",

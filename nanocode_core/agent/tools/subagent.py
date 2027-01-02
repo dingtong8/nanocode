@@ -18,6 +18,7 @@ from langchain.messages import AIMessage, HumanMessage, SystemMessage, ToolMessa
 from langchain.tools import tool
 
 from nanocode_core.common.runtime import (
+    current_session_id,
     emit_event,
     evolution_mode,
     is_cancelled,
@@ -33,6 +34,7 @@ from nanocode_core.settings import (
     CANCELLED_TOOL_RESULT,
     SUBAGENT_DEFAULT_STEPS,
     SUBAGENT_DEFAULT_TIMEOUT,
+    SUBAGENT_FULL_RESULT_MAX_CHARS,
     SUBAGENT_MAX_STEPS,
     SUBAGENT_MAX_TIMEOUT,
     SUBAGENT_RESULT_MAX_CHARS,
@@ -223,7 +225,14 @@ def _run_loop(
                 error = f"subagent timed out after {timeout:.1f}s"
                 break
             steps = step + 1
-            response = model.invoke(messages)
+            from nanocode_core.agent.usage import invoke_with_usage
+
+            response = invoke_with_usage(
+                model,
+                messages,
+                session_id=current_session_id(),
+                call_type="subagent",
+            )
             messages.append(response)
             calls = response.tool_calls if isinstance(response, AIMessage) else []
             if not calls:
@@ -253,7 +262,7 @@ def _run_loop(
         state.update(
             {
                 "ok": not error,
-                "summary": final_text[:2000],
+                "summary": final_text[:SUBAGENT_FULL_RESULT_MAX_CHARS],
                 "error": error,
                 "steps": steps,
                 "artifacts": artifacts,
@@ -370,4 +379,26 @@ def subagent(
         lines.append("artifacts: " + ", ".join(artifacts[:20]))
     if patches:
         lines.append(f"proposed patches (NOT applied):\n{patches}")
-    return middle_truncate("\n".join(lines), SUBAGENT_RESULT_MAX_CHARS)
+    full_result = "\n".join(lines)
+    limit = SUBAGENT_RESULT_MAX_CHARS
+    if len(full_result) <= limit:
+        return full_result
+    # 摘要硬上限 ~2000 字符;超出部分外部化到项目 data/scratch,主 Agent 可用 read 回查
+    try:
+        from nanocode_core.common import scratch
+
+        path, _ = scratch.write_scratch(
+            current_session_id() or "subagent", f"subagent_{sub_id}.txt", full_result
+        )
+        note = (
+            f"\n[Subagent output truncated: {len(full_result)} chars → {path}; "
+            "use read to load the full output]"
+        )
+    except Exception as err:
+        note = f"\n[Subagent output truncated; offload failed: {type(err).__name__}: {err}]"
+    budget = max(0, limit - len(note))
+    if budget <= 0:
+        return note[:limit]
+    head = full_result[: budget * 2 // 3]
+    tail = full_result[-(budget - len(head)) :] if budget > len(head) else ""
+    return head + tail + note

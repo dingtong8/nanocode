@@ -17,8 +17,9 @@ import { useRunControl } from "./hooks/useRunControl";
 import { useSessions } from "./hooks/useSessions";
 import { groupByWorkspace } from "./utils/workspace";
 
-// CodeDock 懒加载:只在用户首次打开代码面板时才加载对应 chunk,不影响首屏
+// 懒加载面板:只在用户首次打开时才加载对应 chunk,不影响首屏
 const CodeDock = lazy(() => import("./components/CodeDock"));
+const UsageStats = lazy(() => import("./components/UsageStats"));
 
 export default function App() {
   const store = useChatStore();
@@ -35,6 +36,7 @@ export default function App() {
   // 前端 UI 偏好(局部状态,不引入全局状态库):精简/详细、CodeDock、输入补全开关
   const [compactMode, setCompactMode] = useState(false);
   const [showCode, setShowCode] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const [completionEnabled, setCompletionEnabled] = useState(true);
   const codeDirtyRef = useRef(false);
   const handleCodeDirty = useCallback((dirty: boolean) => {
@@ -130,6 +132,8 @@ export default function App() {
           onToggleCompact={() => setCompactMode((v) => !v)}
           codeOpen={showCode}
           onToggleCode={toggleCode}
+          statsOpen={showStats}
+          onToggleStats={() => setShowStats((v) => !v)}
         />
 
         <ChatArea
@@ -165,6 +169,7 @@ export default function App() {
           evolution={store.evolution}
           completionEnabled={completionEnabled}
           completionContext={completionContext}
+          sessionId={store.sessionId}
         />
       </div>
 
@@ -203,6 +208,18 @@ export default function App() {
             onClose={() => setShowCode(false)}
             onDirtyChange={handleCodeDirty}
           />
+        </Suspense>
+      )}
+
+      {showStats && (
+        <Suspense
+          fallback={
+            <div className="stats-page-overlay">
+              <div className="stats-page stats-empty">加载统计页面…</div>
+            </div>
+          }
+        >
+          <UsageStats sessionId={store.sessionId} onClose={() => setShowStats(false)} />
         </Suspense>
       )}
     </div>

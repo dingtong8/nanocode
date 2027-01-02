@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from langchain.messages import AIMessage, ToolMessage
 
 from nanocode_core import config
-from nanocode_core.agent import skills
+from nanocode_core.agent import skills, usage as agent_usage
 from nanocode_core.api import routes_chat, routes_code
 from nanocode_core.api.app import app
 from nanocode_core.api.worker import emit_tool_ends
@@ -32,6 +32,10 @@ class ApiTestBase(unittest.TestCase):
         os.makedirs(TMP_ROOT, exist_ok=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="api-", dir=TMP_ROOT))
         self.client = TestClient(app)
+        # 本文件不测试用量持久化:避免 fake 模型调用向真实 data/nanocode.db 写记录
+        patcher = mock.patch.object(agent_usage, "record_response_usage", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -90,6 +94,8 @@ class CompletionEndpointTests(ApiTestBase):
             mock.patch.object(routes_chat, "COMPLETION_TIMEOUT", 0.02),
         ):
             res = self._post({"input": "hello world"})
+            # 等后台补全线程自然结束,保证测试期间的 usage mock 覆盖到它的收尾记录
+            time.sleep(0.3)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"completion": ""})
 

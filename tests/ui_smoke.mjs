@@ -59,6 +59,11 @@ async function main() {
       !html.includes("CodeDock-"),
       "dynamic import stays out of first-screen HTML",
     );
+    record(
+      "dist/index.html does not preload UsageStats chunk",
+      !html.includes("UsageStats-"),
+      "stats dynamic import stays out of first-screen HTML",
+    );
   }
   const composerSource = path.join(frontend, "src", "components", "Composer.tsx");
   const composerText = fs.existsSync(composerSource)
@@ -140,6 +145,79 @@ async function main() {
     const missing = needles.filter((needle) => !text.includes(needle));
     record(
       "CodeDock chunk contains editor/highlight/hidden toggle",
+      missing.length === 0,
+      missing.length ? `missing: ${missing.join(", ")}` : `size=${text.length}`,
+    );
+  }
+
+  const appText = readFrontend("App.tsx");
+  const statsText = readFrontend("components", "UsageStats.tsx");
+  const statsSourceNeedles = [
+    [appText, 'lazy(() => import("./components/UsageStats"))'],
+    [statsText, "useState<UsageGranularity>"],
+    [statsText, "fetchUsageSummary(activeSessionId)"],
+    [statsText, "fetchUsageRecent(50, activeSessionId)"],
+    [statsText, 'fetchUsageStats(granularity, "", "", activeSessionId)'],
+    [statsText, "useEffect"],
+    [statsText, "useMemo"],
+    [statsText, "<svg"],
+    [statsText, "<title>"],
+    [statsText, "暂无用量记录"],
+    [statsText, "费用为按公开价目表估算，仅供参考，最终以 DeepSeek 控制台实际账单为准。"],
+    [statsText, "统计区间："],
+    [statsText, "当前默认模型"],
+    [statsText, "空闲：命中"],
+    [statsText, "发起对话或使用输入补全后"],
+    [statsText, "当前会话"],
+    [statsText, "全部会话"],
+    [statsText, "会话范围："],
+    [statsText, "调用类型"],
+    [statsText, "主对话"],
+    [statsText, "辅助调用"],
+    [statsText, "downsampleBuckets"],
+    [apiText, "session_id: sessionId"],
+    [apiText, "/api/usage/stats"],
+    [apiText, "/api/usage/summary"],
+    [apiText, "/api/usage/recent"],
+  ];
+  const statsSourceMissing = statsSourceNeedles
+    .filter(([source, needle]) => !String(source).includes(needle))
+    .map(([, needle]) => needle);
+  record(
+    "UsageStats lazy import, local state, SVG chart and usage APIs wired",
+    statsSourceMissing.length === 0,
+    statsSourceMissing.length
+      ? `missing: ${statsSourceMissing.join(", ")}`
+      : "lazy + local state + SVG + usage API present",
+  );
+
+  const statsChunks = fs.existsSync(assetsDir)
+    ? fs.readdirSync(assetsDir).filter((name) => /^UsageStats-.*\.js$/.test(name))
+    : [];
+  record("UsageStats lazy chunk exists", statsChunks.length > 0, statsChunks.join(", "));
+  if (statsChunks.length > 0) {
+    const text = fs.readFileSync(path.join(assetsDir, statsChunks[0]), "utf8");
+    const needles = [
+      "stats-page-overlay",
+      "stats-chart",
+      "stats-bar",
+      "stats-cost-line",
+      "Token 与费用统计",
+      "暂无用量记录",
+      "发起对话或使用输入补全后",
+      "费用为按公开价目表估算，仅供参考，最终以 DeepSeek 控制台实际账单为准。",
+      "当前默认模型",
+      "最近 30 天",
+      "当前会话",
+      "全部会话",
+      "主对话",
+      "辅助调用",
+      "调用类型",
+      "最近调用明细",
+    ];
+    const missing = needles.filter((needle) => !text.includes(needle));
+    record(
+      "UsageStats chunk contains SVG chart and empty state",
       missing.length === 0,
       missing.length ? `missing: ${missing.join(", ")}` : `size=${text.length}`,
     );

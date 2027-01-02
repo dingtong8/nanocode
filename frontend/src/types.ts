@@ -150,6 +150,10 @@ export type ContextUsage = {
   input_tokens: number;
   output_tokens: number;
   cache_read: number;
+  cache_creation?: number;
+  cache_hit_rate?: number;
+  soft_compact_percent?: number;
+  max_input_tokens?: number;
 };
 
 /** 最近一次压缩的记录 */

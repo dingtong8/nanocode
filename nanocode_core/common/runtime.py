@@ -88,6 +88,11 @@ _event_sink: contextvars.ContextVar[Callable[[dict], None] | None] = contextvars
     "nanocode_event_sink", default=None
 )
 
+# 当前会话 id(用于把工具大输出外部化到 data/scratch/<session_id>/;CLI/测试可为空)
+_session_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "nanocode_session_id", default=""
+)
+
 
 # ------------------------------------------------------------- 停止信号
 def set_stop_event(event: threading.Event | None):
@@ -255,6 +260,19 @@ def reset_verify_command(token) -> None:
 def verify_command_mode() -> tuple[bool, bool]:
     """返回 (是否 /verify 命令, 是否包含 --with-ui)。"""
     return _verify_command.get()
+
+
+# ------------------------------------------------------------- 会话 id
+def set_session_id(session_id: str | None):
+    return _session_id.set(str(session_id or ""))
+
+
+def reset_session_id(token) -> None:
+    _session_id.reset(token)
+
+
+def current_session_id() -> str:
+    return _session_id.get()
 
 
 # ------------------------------------------------------------- 事件推送

@@ -32,7 +32,7 @@ export function ContextBar({
   const usage = context ?? null;
   const percent = Math.min(100, usage?.percent ?? 0);
   // 自动压缩阈值线:用量越过它就会在图里触发压缩
-  const threshold = usage?.auto_compact_percent ?? 40;
+  const threshold = usage?.auto_compact_percent ?? 75;
   const near = percent >= threshold * 0.8;
   const over = percent >= threshold;
 
@@ -47,7 +47,12 @@ export function ContextBar({
                 usage.exact ? "（基于最近一次模型返回的 usage）" : "（估算值）",
                 `消息 ${usage.messages} 条`,
                 `达到 ${threshold}% 时自动压缩`,
-              ].join("\n")
+                usage.input_tokens
+                  ? `上次调用:输入 ${usage.input_tokens} / 输出 ${usage.output_tokens} tokens · 缓存命中 ${usage.cache_read}（${usage.cache_hit_rate ?? 0}%）`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join("\n")
             : "上下文用量未知"
         }
       >

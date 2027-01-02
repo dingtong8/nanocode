@@ -30,6 +30,7 @@ from nanocode_core.agent import (
     review,
     skills,
     snapshots,
+    usage as agent_usage,
     verify,
 )
 from nanocode_core.agent.tools import tools, tools_by_name
@@ -75,6 +76,10 @@ class FeatureTestBase(unittest.TestCase):
         os.makedirs(TMP_ROOT, exist_ok=True)
         self.tmp = Path(tempfile.mkdtemp(prefix="feat-", dir=TMP_ROOT))
         self.client = TestClient(app)
+        # 本文件不测试用量持久化:避免 fake 模型(subagent/补全)向真实 DB 写记录
+        patcher = mock.patch.object(agent_usage, "record_response_usage", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         _force_rmtree(self.tmp)
@@ -293,7 +298,12 @@ class QualityGateTests(FeatureTestBase):
 
         token = set_verify_command(True, False)
         try:
-            with mock.patch.object(llm, "model_for_effort", lambda effort: FakeStream()):
+            with (
+                mock.patch.object(llm, "model_for_effort", lambda effort: FakeStream()),
+                mock.patch(
+                    "nanocode_core.agent.usage.record_response_usage", return_value=None
+                ),
+            ):
                 out = llm.llm_call(
                     {"messages": [HumanMessage(content="/verify", id="u1")]}
                 )

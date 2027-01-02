@@ -11,7 +11,12 @@ import {
 
 type Suggestion = { input: string; text: string };
 
-export function useInputCompletion(input: string, enabled: boolean, context: string) {
+export function useInputCompletion(
+  input: string,
+  enabled: boolean,
+  context: string,
+  sessionId = "",
+) {
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   // Esc 取消后,同一份输入不再重复请求;输入变化后恢复
   const dismissedRef = useRef("");
@@ -25,7 +30,7 @@ export function useInputCompletion(input: string, enabled: boolean, context: str
     let timeout: number | null = null;
     const timer = window.setTimeout(() => {
       timeout = window.setTimeout(() => controller.abort(), COMPLETION_TIMEOUT_MS);
-      void fetchInputCompletion(input, context, controller.signal)
+      void fetchInputCompletion(input, context, controller.signal, sessionId)
         .then((value) => {
           if (controller.signal.aborted || !value) return;
           // ghost text 只显示首行,避免覆盖层错位
@@ -42,7 +47,7 @@ export function useInputCompletion(input: string, enabled: boolean, context: str
       if (timeout !== null) window.clearTimeout(timeout);
       controller.abort(); // 继续输入/新请求/组件卸载:取消上一个请求
     };
-  }, [input, enabled, context]);
+  }, [input, enabled, context, sessionId]);
 
   // 只展示与当前输入匹配的补全,避免继续输入时残留上一份 ghost
   const text = suggestion && suggestion.input === input ? suggestion.text : "";
