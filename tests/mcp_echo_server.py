@@ -5,6 +5,7 @@
 
 import json
 import sys
+import time
 
 
 def reply(request_id, result):
@@ -51,7 +52,12 @@ def main() -> None:
                                 },
                                 "required": ["message"],
                             },
-                        }
+                        },
+                        {
+                            "name": "slow",
+                            "description": "Sleep then reply (timeout test)",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        },
                     ]
                 },
             )
@@ -67,6 +73,9 @@ def main() -> None:
                         ]
                     },
                 )
+            elif params.get("name") == "slow":
+                time.sleep(0.5)
+                reply(request_id, {"content": [{"type": "text", "text": "slow-done"}]})
             else:
                 reply(request_id, {"isError": True, "content": [{"type": "text", "text": "unknown tool"}]})
         else:

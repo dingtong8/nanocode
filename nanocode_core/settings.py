@@ -84,6 +84,7 @@ MCP_CONFIG_PATH = os.path.join(PROJECT_ROOT, ".nanocode", "mcp.json")
 MCP_INIT_TIMEOUT = 8.0  # initialize / tools/list 超时(秒)
 MCP_CALL_TIMEOUT = 30.0  # tools/call 超时(秒)
 MCP_RESULT_MAX_CHARS = 30_000  # 工具结果上限
+MCP_ARGS_MAX_CHARS = 64 * 1024  # 工具调用参数 JSON 大小上限
 MCP_MAX_TOOLS_PER_SERVER = 64  # 单个 server 最多注册工具数
 
 # 检查点快照/回滚

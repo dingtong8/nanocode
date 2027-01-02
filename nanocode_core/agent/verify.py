@@ -20,6 +20,12 @@ from pathlib import Path
 
 from nanocode_core import safety
 from nanocode_core.safety import PROJECT_ROOT, check_changed_paths
+from nanocode_core.settings import (
+    VERIFY_KEY_LINES,
+    VERIFY_OUTPUT_MAX_BYTES,
+    VERIFY_OUTPUT_PREVIEW_CHARS,
+    VERIFY_SUMMARY_MAX_CHARS,
+)
 
 COMPILE_TIMEOUT = 180  # compileall 超时(秒)
 EVAL_TIMEOUT = 180  # evals/runner.py 超时(秒)
@@ -353,6 +359,339 @@ def feedback(result: dict) -> str:
     return ""
 
 
+# ---------------------------------------------------------------- 普通模式独立验收
+def parse_verify_command(message: str) -> tuple[bool, bool]:
+    """解析 /verify [--with-ui] 斜杠命令,返回 (是否命令, 是否带 UI 冒烟)。"""
+    text = (message or "").strip()
+    if text == "/verify":
+        return True, False
+    if text.startswith("/verify "):
+        tokens = text[len("/verify") :].strip().split()
+        with_ui = any(tok in ("--with-ui", "--ui", "ui") for tok in tokens)
+        return True, with_ui
+    return False, False
+
+
+def _project_check(
+    name: str,
+    ok: bool,
+    *,
+    status: str | None = None,
+    exit_code: int | None = None,
+    output: str = "",
+    detail: str = "",
+) -> dict:
+    """构造一条验收检查结果(输出去重截断 + 关键错误行)。"""
+    from nanocode_core.agent import quality_gate
+
+    bounded, truncated = quality_gate._truncate_bytes(output, VERIFY_OUTPUT_MAX_BYTES)
+    preview, _ = quality_gate._truncate_bytes(bounded, VERIFY_OUTPUT_PREVIEW_CHARS)
+    key_lines = quality_gate._key_lines(bounded)
+    if not ok and not key_lines and detail:
+        key_lines = [detail[:400]]
+    return {
+        "name": name,
+        "ok": bool(ok),
+        "status": status or ("ok" if ok else "failed"),
+        "exit_code": exit_code,
+        "key_lines": key_lines,
+        "output_preview": preview.strip(),
+        "truncated": truncated,
+        "detail": detail[:400],
+    }
+
+
+def _format_project_checks(checks: list[dict]) -> str:
+    failed = [item for item in checks if not item.get("ok")]
+    ok_count = len(checks) - len(failed)
+    lines = [f"[verify] {'FAIL' if failed else 'PASS'} ({ok_count}/{len(checks)} passed)"]
+    for item in checks:
+        state = item.get("status") or ("ok" if item.get("ok") else "failed")
+        code = item.get("exit_code")
+        tag = "ok" if item.get("ok") else "FAIL"
+        suffix = f", exit {code}" if code is not None else ""
+        extra = f" ({state})" if state not in ("ok", "failed") else ""
+        lines.append(f"- [{tag}] {item.get('name')}{suffix}{extra}")
+        if not item.get("ok"):
+            key_lines = list(item.get("key_lines") or [])
+            for line in key_lines[:VERIFY_KEY_LINES]:
+                lines.append(f"    {line}")
+            preview = str(item.get("output_preview") or "").strip()
+            if preview and not key_lines:
+                for line in preview.splitlines()[-VERIFY_KEY_LINES:]:
+                    lines.append(f"    {line}")
+            elif preview:
+                lines.append("    ... output excerpt ...")
+                for line in preview.splitlines()[-4:]:
+                    lines.append(f"    {line}")
+            if item.get("truncated"):
+                lines.append("    (output truncated)")
+    text = "\n".join(lines)
+    if len(text) > VERIFY_SUMMARY_MAX_CHARS:
+        text = text[: VERIFY_SUMMARY_MAX_CHARS - 30].rstrip() + "\n... [summary truncated]"
+    return text
+
+
+def _emit_project_result(result: dict) -> None:
+    from nanocode_core.common.runtime import emit_event
+
+    emit_event(
+        {
+            "type": "verify_result",
+            "source": "command",
+            "ok": bool(result.get("ok")),
+            "skipped": bool(result.get("skipped")),
+            "summary": str(result.get("summary") or "")[:VERIFY_SUMMARY_MAX_CHARS],
+            "commands": [
+                {
+                    "command": item.get("name"),
+                    "ok": bool(item.get("ok")),
+                    "status": item.get("status"),
+                    "exit_code": item.get("exit_code"),
+                    "key_lines": list(item.get("key_lines") or [])[:VERIFY_KEY_LINES],
+                }
+                for item in (result.get("checks") or [])
+            ],
+        }
+    )
+
+
+def run_project_checks(
+    cwd: str | Path | None = None,
+    *,
+    with_ui: bool = False,
+    web: bool = False,
+    include_evals: bool = True,
+    emit: bool = True,
+) -> dict:
+    """普通模式独立验收:compileall + evals + 质量门禁命令 + 可选 Web/UI 冒烟。
+
+    只读检查,不会自动回滚、不会 git add/commit,也不修改工作区文件;
+    失败项汇总为结构化摘要并推送 verify_result(source=command) 事件。
+    配置 `enabled = false` 时跳过全部检查。
+    """
+    from nanocode_core.agent import quality_gate
+
+    root = Path(cwd or PROJECT_ROOT).resolve()
+    checks: list[dict] = []
+    if not root.is_dir():
+        result = {
+            "ok": False,
+            "skipped": False,
+            "source": "command",
+            "checks": [],
+            "summary": f"[verify] ERROR: 工作区不存在: {root}",
+        }
+        if emit:
+            _emit_project_result(result)
+        return result
+
+    config, config_error = quality_gate.load_config(root)
+    if config_error:
+        result = {
+            "ok": False,
+            "skipped": False,
+            "source": "command",
+            "checks": [],
+            "summary": f"[verify] ERROR: config error: {config_error}",
+        }
+        if emit:
+            _emit_project_result(result)
+        return result
+    if not config.get("enabled"):
+        result = {
+            "ok": True,
+            "skipped": True,
+            "source": "command",
+            "reason": "disabled by verify config",
+            "checks": [],
+            "summary": "[verify] SKIPPED: disabled by verify config",
+        }
+        if emit:
+            _emit_project_result(result)
+        return result
+
+    # 1) compileall(只检查存在/可用的目标,不修改文件)
+    targets = [name for name in COMPILE_TARGETS if (root / name).exists()]
+    if not targets and ((root / "pyproject.toml").is_file() or any(root.glob("*.py"))):
+        targets = ["."]
+    if targets:
+        code, output = _run(
+            _python(["-m", "compileall", "-q", *targets]),
+            str(root),
+            timeout=COMPILE_TIMEOUT,
+        )
+        status = "ok" if code == 0 else ("timeout" if code == -1 else "failed")
+        checks.append(_project_check("compileall", code == 0, status=status, exit_code=code, output=output))
+
+    # 2) 质量门禁命令(verify.toml / pyproject / 自动发现;不重复 emit 事件)
+    gate = quality_gate.run_quality_gate(root, source="command", emit=False)
+    if gate.get("error"):
+        checks.append(
+            _project_check(
+                "verify config",
+                False,
+                status="error",
+                detail=str(gate.get("error") or "verify config error"),
+            )
+        )
+    elif not gate.get("skipped"):
+        for cmd in gate.get("commands") or []:
+            checks.append(
+                {
+                    "name": f"verify: {cmd.get('command') or 'command'}",
+                    "ok": bool(cmd.get("ok")),
+                    "status": cmd.get("status") or ("ok" if cmd.get("ok") else "failed"),
+                    "exit_code": cmd.get("exit_code"),
+                    "key_lines": list(cmd.get("key_lines") or [])[:VERIFY_KEY_LINES],
+                    "output_preview": str(cmd.get("output_preview") or ""),
+                    "truncated": bool(cmd.get("truncated")),
+                    "detail": "",
+                }
+            )
+
+    # 3) evals/runner.py(仅当工作区存在时;不触发 git/verify 回滚)
+    runner = root / "evals" / "runner.py"
+    if include_evals and runner.is_file():
+        code, output = _run(_python([str(runner)]), str(root), timeout=EVAL_TIMEOUT)
+        if code != 0:
+            status = "timeout" if code == -1 else "failed"
+            checks.append(
+                _project_check(
+                    "evals/runner.py",
+                    False,
+                    status=status,
+                    exit_code=code,
+                    output=output,
+                    detail=f"evals runner exited with {code}",
+                )
+            )
+        else:
+            data = _parse_runner_json(output)
+            baseline = _read_baseline(str(root))
+            if data is None:
+                checks.append(
+                    _project_check(
+                        "evals/runner.py",
+                        False,
+                        status="error",
+                        exit_code=code,
+                        output=output,
+                        detail="evals runner produced no JSON",
+                    )
+                )
+            else:
+                try:
+                    pass_rate = float(data.get("pass_rate", 0.0))
+                except (TypeError, ValueError):
+                    pass_rate = 0.0
+                if baseline is None:
+                    checks.append(
+                        _project_check(
+                            "evals/runner.py",
+                            False,
+                            status="failed",
+                            exit_code=code,
+                            output=output,
+                            detail="evals baseline missing",
+                        )
+                    )
+                elif pass_rate < baseline:
+                    summary = (
+                        f"pass_rate {pass_rate:.2f} < baseline {baseline:.2f}; "
+                        + _failed_summary(data)
+                    )
+                    checks.append(
+                        _project_check(
+                            "evals/runner.py",
+                            False,
+                            status="failed",
+                            exit_code=code,
+                            output=output,
+                            detail=summary,
+                        )
+                    )
+                else:
+                    checks.append(
+                        {
+                            "name": "evals/runner.py",
+                            "ok": True,
+                            "status": "ok",
+                            "exit_code": code,
+                            "key_lines": [],
+                            "output_preview": "",
+                            "truncated": False,
+                            "detail": f"pass_rate={pass_rate:.2f} >= baseline {baseline:.2f}",
+                        }
+                    )
+
+    # 4) 可选 Web / UI 冒烟(随机端口、隔离临时 DB、结束清理子进程)
+    if web or with_ui:
+        from nanocode_core.agent import acceptance
+
+        acc = acceptance.run_acceptance(with_ui=with_ui, project_root=str(root))
+        for item in acc.get("checks") or []:
+            ok = bool(item.get("ok"))
+            detail = str(item.get("detail") or "")
+            checks.append(
+                {
+                    "name": f"acceptance: {item.get('name') or 'check'}",
+                    "ok": ok,
+                    "status": "ok" if ok else "failed",
+                    "exit_code": None,
+                    "key_lines": [] if ok else ([detail[:400]] if detail else []),
+                    "output_preview": detail,
+                    "truncated": False,
+                    "detail": detail[:400],
+                }
+            )
+
+    if not checks:
+        result = {
+            "ok": True,
+            "skipped": True,
+            "source": "command",
+            "reason": "no project checks found",
+            "checks": [],
+            "summary": "[verify] SKIPPED: no project checks found",
+        }
+    else:
+        result = {
+            "ok": all(item.get("ok") for item in checks),
+            "skipped": False,
+            "source": "command",
+            "checks": checks,
+        }
+        result["summary"] = _format_project_checks(checks)
+    if emit:
+        _emit_project_result(result)
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    """独立验收 CLI:uv run python -m nanocode_core.agent.verify [--with-ui] [--json]"""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="nanocode 普通模式独立验收(compileall + evals + 质量门禁 + 可选 Web/UI 冒烟;不回滚/不提交)"
+    )
+    parser.add_argument("--with-ui", action="store_true", help="包含 web_smoke 与前端 UI 冒烟(较慢)")
+    parser.add_argument("--web", action="store_true", help="包含 web_smoke(不跑 UI 冒烟)")
+    parser.add_argument("--cwd", default="", help="工作区路径(默认项目根目录)")
+    parser.add_argument("--json", action="store_true", help="JSON 输出")
+    args = parser.parse_args(argv)
+    result = run_project_checks(
+        args.cwd or PROJECT_ROOT,
+        with_ui=args.with_ui,
+        web=args.web or args.with_ui,
+    )
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(result.get("summary") or "[verify] done")
+    return 0 if result.get("ok") else 1
+
+
 def notice_text(result: dict) -> str:
     """给 Web UI 的 notice 文案。"""
     status = result.get("status")
@@ -369,3 +708,7 @@ def notice_text(result: dict) -> str:
     if status == "skipped":
         return f"已跳过验证: {result.get('reason') or 'unknown'}"
     return ""
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

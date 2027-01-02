@@ -29,6 +29,7 @@ from nanocode_core.common.runtime import (
     reset_reasoning_effort,
     reset_review_mode,
     reset_stop_event,
+    reset_verify_command,
     reset_workspace,
     set_approval_switch,
     set_event_sink,
@@ -36,6 +37,7 @@ from nanocode_core.common.runtime import (
     set_reasoning_effort,
     set_review_mode,
     set_stop_event,
+    set_verify_command,
     set_workspace,
     workspace,
 )
@@ -254,6 +256,8 @@ def agent_worker(
     approval: str | None = None,
     images: list[str] | None = None,
     review: bool = False,
+    verify_request: bool = False,
+    verify_ui: bool = False,
 ):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
@@ -283,6 +287,8 @@ def agent_worker(
         set_event_sink(events.put),
         # Review 模式(只读审查 git diff)
         set_review_mode(review),
+        # /verify 斜杠命令(普通模式独立验收)
+        set_verify_command(verify_request, verify_ui),
     ]
     interrupted = False
     try:
@@ -336,6 +342,7 @@ def agent_worker(
         reset_evolution_mode(tokens[5])
         reset_event_sink(tokens[6])
         reset_review_mode(tokens[7])
+        reset_verify_command(tokens[8])
         stopped = session.stop_event.is_set()
         pending = finish_session(session)
         if stopped or interrupted:

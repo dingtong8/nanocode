@@ -24,6 +24,7 @@ from pydantic import Field, create_model
 
 from nanocode_core.config import PROJECT_ROOT
 from nanocode_core.settings import (
+    MCP_ARGS_MAX_CHARS,
     MCP_CALL_TIMEOUT,
     MCP_CONFIG_PATH,
     MCP_INIT_TIMEOUT,
@@ -253,6 +254,17 @@ class McpClient:
         return tools[:MCP_MAX_TOOLS_PER_SERVER]
 
     def call_tool(self, tool_name: str, arguments: dict) -> str:
+        if not isinstance(arguments, dict):
+            arguments = {}
+        try:
+            encoded = json.dumps(arguments, ensure_ascii=False)
+        except (TypeError, ValueError) as err:
+            return f"error: MCP {self.name}/{tool_name} invalid arguments: {err}"
+        if len(encoded) > MCP_ARGS_MAX_CHARS:
+            return (
+                f"error: MCP {self.name}/{tool_name} arguments too large "
+                f"({len(encoded)} chars > {MCP_ARGS_MAX_CHARS})"
+            )
         try:
             result = self._request(
                 "tools/call",
@@ -260,7 +272,7 @@ class McpClient:
                 MCP_CALL_TIMEOUT,
             )
         except Exception as err:
-            return f"error: MCP {self.name}/{tool_name} failed: {err}"
+            return f"error: MCP {self.name}/{tool_name} failed: {str(err)[:500]}"
         content = result.get("content") if isinstance(result, dict) else None
         parts: list[str] = []
         if isinstance(content, list):

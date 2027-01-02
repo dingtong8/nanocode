@@ -57,6 +57,11 @@ _review_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "nanocode_review_mode", default=False
 )
 
+# /verify 命令:(是否本轮执行独立验收, 是否包含 --with-ui)
+_verify_command: contextvars.ContextVar[tuple[bool, bool]] = contextvars.ContextVar(
+    "nanocode_verify_command", default=(False, False)
+)
+
 # 子代理递归深度(max depth 1: 子代理内部不能再创建 subagent)
 _subagent_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
     "nanocode_subagent_depth", default=0
@@ -166,6 +171,19 @@ def reset_subagent_depth(token) -> None:
 
 def subagent_depth() -> int:
     return _subagent_depth.get()
+
+
+def set_verify_command(enabled: bool, with_ui: bool = False):
+    return _verify_command.set((bool(enabled), bool(with_ui)))
+
+
+def reset_verify_command(token) -> None:
+    _verify_command.reset(token)
+
+
+def verify_command_mode() -> tuple[bool, bool]:
+    """返回 (是否 /verify 命令, 是否包含 --with-ui)。"""
+    return _verify_command.get()
 
 
 # ------------------------------------------------------------- 事件推送

@@ -1,7 +1,8 @@
 """命令行交互入口:python -m nanocode_core.cli(或根目录 nanocode.py / agent.py)。
 
 支持 /q 退出、/c 清空会话、/resume 从检查点继续、/compact [重点] 主动压缩、
-/review [重点] 只读审查当前 git diff;需要人工审批时在终端里询问。
+/review [重点] 只读审查当前 git diff、/verify [--with-ui] 普通模式独立验收;
+需要人工审批时在终端里询问。
 """
 
 import uuid
@@ -14,7 +15,9 @@ from langgraph.types import Command
 from nanocode_core.agent import RECURSION_LIMIT, agent, review, verify
 from nanocode_core.common.runtime import (
     reset_review_mode,
+    reset_verify_command,
     set_review_mode,
+    set_verify_command,
     workspace,
 )
 from nanocode_core.settings import MODEL
@@ -143,10 +146,14 @@ def main() -> None:
             result = run_once(None, config)
         else:
             # 新一轮:记录 git 基点与初始 dirty 状态,供 verify 回滚/干净度检查;
-            # /review 进入只读 Review 模式(仅暴露只读工具,不修改文件)
+            # /review 进入只读 Review 模式;/verify 运行普通模式独立验收
             cwd = workspace()
             is_review, _ = review.parse_review_command(user_input)
+            is_verify, verify_ui = verify.parse_verify_command(user_input)
             token = set_review_mode(True) if is_review else None
+            verify_token = (
+                set_verify_command(True, verify_ui) if is_verify else None
+            )
             try:
                 result = run_once(
                     {
@@ -160,6 +167,8 @@ def main() -> None:
             finally:
                 if token is not None:
                     reset_review_mode(token)
+                if verify_token is not None:
+                    reset_verify_command(verify_token)
         if result is None:
             continue
         messages = result.get("messages") or []

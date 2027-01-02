@@ -23,10 +23,11 @@ def verify() -> str:
             "verify: 自进化模式由内置 verify 链路执行 compileall / evals / npm build，"
             "不重复运行自定义质量门禁。"
         )
-    import nanocode_core.agent.quality_gate as quality_gate
+    import nanocode_core.agent.verify as verify_checks
 
     try:
-        result = quality_gate.run_quality_gate(workspace(), source="tool")
+        # 普通模式:compileall + evals + 质量门禁命令;不回滚/不提交,摘要直接回传模型续修
+        result = verify_checks.run_project_checks(workspace(), with_ui=False, web=False)
         return str(result.get("summary") or "[verify] no result")
     except Exception as err:
         return f"[verify] ERROR: {type(err).__name__}: {err}"

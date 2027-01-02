@@ -263,7 +263,11 @@ function VerifyCard({ part }: { part: VerifyPart }) {
       <summary>
         <span className="verify-badge">{`质量门禁 · ${state}`}</span>
         <span className="verify-source">
-          {part.source === "auto" ? "写入后自动检查" : "verify 工具"}
+          {part.source === "auto"
+            ? "写入后自动检查"
+            : part.source === "command"
+              ? "验收命令"
+              : "verify 工具"}
         </span>
       </summary>
       <pre className="verify-summary">{part.summary || "(empty)"}</pre>

@@ -357,6 +357,7 @@ def run_quality_gate(
     *,
     source: str = "tool",
     auto_only: bool = False,
+    emit: bool = True,
 ) -> dict:
     """执行质量门禁;失败/超时/输出过大都不抛异常,返回结构化结果并推送 verify_result 事件。"""
     if is_cancelled():
@@ -374,11 +375,12 @@ def run_quality_gate(
             "commands": [],
             "summary": _format_summary({"error": error}),
         }
-        _emit_result(result)
+        if emit:
+            _emit_result(result)
         return result
     if not config.get("enabled"):
         result = _skipped("disabled by verify config", source=source)
-        if not auto_only:
+        if not auto_only and emit:
             _emit_result(result)
         return result
     if auto_only and not config.get("auto"):
@@ -386,7 +388,7 @@ def run_quality_gate(
     commands: list[GateCommand] = config.get("commands") or []
     if not commands:
         result = _skipped("no verify commands configured or discovered", source=source)
-        if not auto_only:
+        if not auto_only and emit:
             _emit_result(result)
         return result
 
@@ -407,5 +409,6 @@ def run_quality_gate(
     result["summary"] = _format_summary(result)
     if not results:
         result["reason"] = "cancelled by user"
-    _emit_result(result)
+    if emit:
+        _emit_result(result)
     return result

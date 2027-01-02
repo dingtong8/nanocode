@@ -1,6 +1,6 @@
 /** 输入区:附件预览 + 文本框(含 AI ghost 补全) + 添加图片 + 发送/停止按钮。 */
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import { MAX_ATTACHMENTS } from "../constants";
 import type { PendingImage } from "../hooks/useAttachments";
@@ -32,11 +32,14 @@ export function Composer(props: Props) {
   const canSend = (Boolean(props.input.trim()) || props.images.length > 0) && !props.remoteRunning;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const ghostRef = useRef<HTMLDivElement>(null);
+  const pendingCursorRef = useRef<number | null>(null);
   const [cursorAtEnd, setCursorAtEnd] = useState(true);
+  // IME(拼音等)组合输入期间暂停补全请求,避免候选阶段跳出英文建议
+  const [composing, setComposing] = useState(false);
 
   const completion = useInputCompletion(
     props.input,
-    props.completionEnabled && !busy && props.images.length === 0 && cursorAtEnd,
+    props.completionEnabled && !busy && props.images.length === 0 && cursorAtEnd && !composing,
     props.completionContext,
   );
 
@@ -49,15 +52,23 @@ export function Composer(props: Props) {
     const text = completion.accept();
     if (!text) return;
     const next = props.input + text;
+    pendingCursorRef.current = next.length;
     props.setInput(next);
     setCursorAtEnd(true);
-    window.requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(next.length, next.length);
-    });
   };
+
+  // 接受补全后等受控 textarea 的值更新完成,再设置焦点与光标(文本结尾)
+  useLayoutEffect(() => {
+    const pos = pendingCursorRef.current;
+    if (pos === null) return;
+    const el = textareaRef.current;
+    if (!el) return;
+    pendingCursorRef.current = null;
+    el.focus();
+    el.setSelectionRange(pos, pos);
+    el.scrollTop = el.scrollHeight;
+    if (ghostRef.current) ghostRef.current.scrollTop = el.scrollTop;
+  }, [props.input]);
 
   return (
     <footer
@@ -96,6 +107,15 @@ export function Composer(props: Props) {
               props.setInput(e.target.value);
               syncCursor(e.target);
             }}
+            onCompositionStart={() => {
+              setComposing(true);
+              completion.dismiss();
+            }}
+            onCompositionEnd={(e) => {
+              setComposing(false);
+              props.setInput(e.currentTarget.value);
+              syncCursor(e.currentTarget);
+            }}
             onPaste={props.onPaste}
             onScroll={(e) => {
               if (ghostRef.current) ghostRef.current.scrollTop = e.currentTarget.scrollTop;
@@ -104,12 +124,13 @@ export function Composer(props: Props) {
             onClick={(e) => syncCursor(e.currentTarget)}
             onSelect={(e) => syncCursor(e.currentTarget)}
             onContextMenu={(e) => {
-              // 右键接受 ghost 补全;没有补全时保留原生右键菜单
-              if (!completion.text) return;
+              // 右键接受 ghost 补全;没有补全/IME 组合中时保留原生行为
+              if (!completion.text || composing) return;
               e.preventDefault();
               acceptCompletion();
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || composing) return;
               if (e.key === "Tab" && !e.shiftKey && completion.text) {
                 e.preventDefault();
                 acceptCompletion();

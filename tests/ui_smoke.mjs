@@ -60,6 +60,24 @@ async function main() {
       "dynamic import stays out of first-screen HTML",
     );
   }
+  const composerSource = path.join(frontend, "src", "components", "Composer.tsx");
+  const composerText = fs.existsSync(composerSource)
+    ? fs.readFileSync(composerSource, "utf8")
+    : "";
+  const imeNeedles = [
+    "onCompositionStart",
+    "onCompositionEnd",
+    "isComposing",
+    "setSelectionRange",
+    "useLayoutEffect",
+  ];
+  const imeMissing = imeNeedles.filter((needle) => !composerText.includes(needle));
+  record(
+    "Composer guards IME composition and restores cursor after accept",
+    composerText.length > 0 && imeMissing.length === 0,
+    imeMissing.length ? `missing: ${imeMissing.join(", ")}` : "composition + cursor hooks present",
+  );
+
   const chunks = fs.existsSync(assetsDir)
     ? fs.readdirSync(assetsDir).filter((name) => /^CodeDock-.*\.js$/.test(name))
     : [];

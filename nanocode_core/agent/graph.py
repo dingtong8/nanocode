@@ -15,7 +15,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
-from nanocode_core.agent import lessons, mcp, quality_gate, snapshots, verify
+from nanocode_core.agent import lessons, mcp, quality_gate, snapshots
 from nanocode_core.agent.compact import compact_node, needs_compaction
 from nanocode_core.agent.history import pending_tool_call
 from nanocode_core.agent.llm import llm_call
@@ -216,6 +216,8 @@ def verify_node(state: dict):
     base_status 由受保护的入口层(worker/cli)在新一轮开始时记录;验证逻辑本身
     在受保护的 verify.py 里。
     """
+    from nanocode_core.agent import verify
+
     result = verify.run_verify(
         state.get("base_commit") or "",
         workspace(),

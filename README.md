@@ -12,7 +12,7 @@ nanocode_core/
 ├─ settings.py       全局常量(模型名、上限与阈值、审批工具、固定文案)
 ├─ config.py         API Key 配置(项目根目录 data/config.json)
 ├─ launch.py         Web 启动器(随机空闲端口 + 自动开浏览器)/ chat 分发
-├─ cli.py            终端交互(REPL:对话、/c、/resume、/compact、/review)
+├─ cli.py            终端交互(REPL:对话、/c、/resume、/compact、/review、/verify [--with-ui])
 ├─ common/           runtime.py(按线程隔离的停止/审批/思考强度/工作区/事件 sink/Review/子代理深度)、text.py
 ├─ storage/          db.py(连接/表结构/checkpoint 清理/快照与回滚审计表)、sessions.py(会话表读写 + fork 记录)
 ├─ jobs/             job.py(Job 模型/端口探测/进程树终止)、manager.py(JobManager + 单例 JOBS + 会话归属)
@@ -383,7 +383,7 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
     | `GET /api/code/file?workspace=&path=` | 读取文本文件(>1 MiB / 二进制返回可读错误) |
     | `POST /api/code/file` | 保存 `{workspace, path, content}` |
     | `POST /api/code/symbols` | `{content}` → `{symbols}`(标准库 `ast`,不引入新依赖) |
-- **输入框 AI 补全(ghost text)**:输入停顿 ≥ 400ms 才请求,新输入/卸载用 `AbortController` 取消上一个请求,3s 超时静默失败;ghost 以覆盖层渲染在文本末尾,不改 textarea 值/高度,`Tab`/右键接受、`Esc` 或继续输入取消;请求用独立轻量提示,不进聊天历史/Agent loop。可在左侧「配置」popover 关闭「输入框 AI 补全」(关闭后不发任何请求,默认开启)。
+- **输入框 AI 补全(ghost text)**:输入停顿 ≥ 400ms 才请求,新输入/卸载用 `AbortController` 取消上一个请求,3s 超时静默失败;ghost 以覆盖层渲染在文本末尾,不改 textarea 值/高度,`Tab`/右键接受、`Esc` 或继续输入取消;接受后光标定位到文本末尾并同步滚动/聚焦;输入法组合期间(`compositionstart`→`compositionend`,`isComposing`)暂停补全请求与按键接受,组合结束恢复;请求用独立轻量提示,不进聊天历史/Agent loop。可在左侧「配置」popover 关闭「输入框 AI 补全」(关闭后不发任何请求,默认开启)。
   - 后端接口:`POST /api/completion`(`{input, context}` → `{completion}`),复用当前生效的 DeepSeek 配置,输入截断到 2 KiB、总超时 5s,任何异常/超时都返回空补全。
 
 ## 工程化能力（7 项）
@@ -399,9 +399,14 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
    - 未配置 `commands` 时自动发现：存在 `pyproject.toml` 且当前环境已安装时运行 `pytest` / `ruff`；存在 `frontend/package.json` 时运行其 `build` / `test` 脚本；命令不存在自动跳过。
    - 单条命令超时(默认 120s)、输出上限 32 KiB 截断；失败生成结构化摘要（命令、退出码、关键错误行、输出片段），通过 `verify_result` 事件推给前端（消息流中的「质量门禁」可折叠卡片），并作为 SystemMessage 回传模型继续修复。
    - 普通模式：模型调用 `verify` 工具可随时运行；`verify_node` 在本批工具含 `write`/`edit` 时自动后置检查（`auto = false` 可关闭）。自进化模式：跳过自定义命令，继续由受保护的 `verify.py` 跑 compileall/evals/build，避免重复与绕过。
+   - **独立验收命令（普通模式，不回滚/不提交）**：
+     - CLI：`uv run python -m nanocode_core.agent.verify [--with-ui] [--web] [--cwd DIR] [--json]`；会话内 `/verify [--with-ui]`（CLI 与 Web 通用，复用现有消息流与「验收命令」卡片）。
+     - 复用 `compileall`、质量门禁命令、`evals/runner.py` 与 `acceptance.py`；`--with-ui` 额外跑 Web 冒烟 + UI 冒烟。
+     - 失败汇总结构化摘要（失败命令、退出码、关键错误行、截断提示，总输出 ≤ 32 KiB）回传模型，让模型在**同一轮**继续修复；全部通过直接返回摘要。全程不执行 `git commit`/`git reset`/回滚。
+     - `verify.toml` 的 `enabled = false` 可关闭普通模式独立验收（返回 skipped）；自进化 `verify_node` 的 commit/回滚链保持独立，不受影响。
 2. **子代理 `subagent`**
    - `subagent(task, mode="readonly"|"readwrite", max_steps=8, timeout=60)`：在隔离消息历史里运行有界循环，复用现有模型/工具，不污染主会话。
-   - `readonly` 只能 `read/grep/glob/load_skill`；`readwrite` 的 `write/edit` 只生成 proposed patch（diff 摘要），**不落盘**，由主 Agent 决定是否应用（继续走主 Agent 审批与 `safety.py` 边界）；禁止递归（最大深度 1）；超时/异常/无 API Key 返回可读错误。
+   - `readonly`（默认）只能 `read/grep/glob/load_skill`；`readwrite` 的 `write/edit` 只生成 proposed patch（diff 摘要），**不落盘**，且必须通过 `safety.check_write_path()`（受保护路径如 `nanocode_core/safety.py` 直接拒绝）；禁止递归（最大深度 1）；`max_steps`/`timeout` 生效，超时/异常/无 API Key 返回可读错误，不打断主循环；摘要/产物有大小上限与截断。
    - 事件 `subagent_start` / `subagent_end`，前端在消息流中以「子代理」折叠卡片展示摘要、产物与耗时。
 3. **检查点快照 / 一键回滚**
    - `graph.tool_node` 在每次 `write`/`edit` 前后把相对路径、前后内容写入现有 SQLite 的 `file_snapshots` 表（按 `session_id + 助手消息 id` 归属，不依赖 git）；`rollback_log` 记录审计。
@@ -410,7 +415,7 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 4. **MCP 客户端（仅 stdio）**
    - 配置固定在项目根 `<项目根>/.nanocode/mcp.json`：`{"mcpServers": {"name": {"command": "...", "args": [...], "env": {}}}}`；不读取用户主目录。
    - 标准库实现最小 JSON-RPC 2.0（initialize / tools/list / tools/call，按行 JSON），工具命名为 `mcp__<server>__<tool>`，动态注册进现有 `tools/tools_by_name`，模型绑定/分发自动生效；调用复用现有人工审批闸门（`mcp__*` 同样需要审批），自进化模式与 Review/子代理中禁用。
-   - 单个 server 配置错误/启动失败/超时只记 warning 并跳过；工具参数按 `inputSchema` 生成 schema，结果上限 30 KiB，调用超时 30s；配置变化在下一次模型调用前自动重载；进程在重载与 `atexit` 时终止。
+   - 单个 server 配置错误/启动失败/超时只记 warning 并跳过，不影响主服务启动与 Agent loop；工具参数按 `inputSchema` 生成 schema，参数上限 64 KiB、结果上限 30 KiB（超限截断/可读报错），调用超时 30s（超时返回可读错误，不挂起）；配置变化在下一次模型调用前自动重载；子进程在重载、`atexit` 与显式关闭时 `terminate → wait → kill` 清理，避免僵尸进程。
 5. **代码审查 / Review 模式**
    - CLI 使用 `/review [重点]`；Web 端在输入框发送 `/review [重点]`（复用普通消息流，不需要新页面）。
    - Review 模式将工具集限制为 `read/grep/glob/git_diff/load_skill`（系统提示词明确只读要求，`llm.active_tools()` 与 `graph.tool_node` 双重拦截写/执行工具）；`git_diff` 为只读工具。
@@ -441,6 +446,7 @@ uv sync
 uv run python -m compileall -q nanocode.py web_server.py nanocode_core
 uv run python -m unittest discover -s tests -v   # 后端单元测试(Skills/补全/CodeDock/安全/7 项工程能力)
 uv run python -m nanocode_core.agent.acceptance --with-ui --json   # 交付验收:Web 冒烟 + UI 冒烟
+uv run python -m nanocode_core.agent.verify --with-ui --json       # 普通模式独立验收(不回滚/不提交)
 cd frontend; npm run build    # 前端类型检查 + 构建
 ```
 
@@ -451,6 +457,7 @@ cd frontend; npm run build    # 前端类型检查 + 构建
 - `ui_smoke`：执行 `npm run build`，再用已有 Node + esbuild（Vite 自带）配合 `react-dom/server` 做组件级 SSR 冒烟（HeaderBar/Composer/CodeDock/共享高亮工具），并检查 `dist/index.html` 未预加载 `CodeDock-*.js`、懒加载 chunk 含编辑器/高亮/隐藏文件开关；不依赖浏览器或 jsdom。
 - 限制：项目未安装 Playwright/Cypress/vitest/jsdom，因此**未覆盖真实浏览器 E2E 交互**（点击、输入、截图）；当前用 SSR 组件冒烟 + 构建产物检查 + 后端 Web 冒烟作为最低交付门槛，如需真实浏览器验收需单独引入对应框架。
 - 与 `verify.py` 集成：完整验证（`run_evals=True` 且项目根为真实仓库）提交成功后自动跑 `web_smoke`；自进化默认跳过 `ui_smoke`（耗时），可用 `run_verify(..., with_ui=True)` 或独立命令触发。验收失败只记录在 `result["acceptance"]` 并通过 notice/feedback 提示，**不触发自动回滚**。
+- 普通模式独立验收：`uv run python -m nanocode_core.agent.verify --with-ui --json` 或会话内 `/verify --with-ui`，复用上述检查但**不 commit/不回滚**；失败摘要回传给模型同轮续修。
 
 ## 安全提示
 

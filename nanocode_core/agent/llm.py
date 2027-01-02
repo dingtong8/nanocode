@@ -20,6 +20,7 @@ from nanocode_core.common.runtime import (
     evolution_mode,
     is_cancelled,
     review_mode,
+    verify_command_mode,
     workspace,
 )
 from nanocode_core.settings import (
@@ -134,9 +135,29 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
         if not can_review:
             return {"messages": [AIMessage(content=notice)], "llm_calls": llm_calls}
 
-    prompt = [
-        SystemMessage(content=build_system_prompt(state.get("summary") or ""))
-    ] + ensure_tool_results(state["messages"])
+    # /verify 斜杠命令:运行普通模式独立验收(不回滚/不提交);通过则直接返回摘要,
+    # 失败则把结构化摘要作为 SystemMessage 放进 prompt,让模型在同一轮继续修复。
+    verify_summary = ""
+    if new_round:
+        verify_requested, verify_with_ui = verify_command_mode()
+        if verify_requested:
+            from nanocode_core.agent import verify as verify_checks
+
+            check_result = verify_checks.run_project_checks(
+                workspace(), with_ui=verify_with_ui, web=verify_with_ui
+            )
+            summary = str(
+                check_result.get("summary")
+                or ("[verify] PASS" if check_result.get("ok") else "[verify] FAILED")
+            )
+            if check_result.get("ok"):
+                return {"messages": [AIMessage(content=summary)], "llm_calls": llm_calls}
+            verify_summary = summary
+
+    prompt = [SystemMessage(content=build_system_prompt(state.get("summary") or ""))]
+    if verify_summary:
+        prompt.append(SystemMessage(content=verify_summary))
+    prompt += ensure_tool_results(state["messages"])
 
     # 自己消费流式 chunk:每个 chunk 之间检查停止信号,用户暂停时立即关闭流并 interrupt,
     # 不会继续跑完整个模型输出;累积出的消息保留流式 chunk 的 id,避免重复发送 token。
@@ -171,6 +192,11 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
             usage_metadata=acc.usage_metadata,
         )
 
+    if verify_summary:
+        return {
+            "messages": [SystemMessage(content=verify_summary), response],
+            "llm_calls": llm_calls,
+        }
     return {"messages": [response], "llm_calls": llm_calls}
 
 

@@ -19,7 +19,17 @@ from fastapi.testclient import TestClient
 from langchain.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from nanocode_core import config, safety, settings, storage
-from nanocode_core.agent import graph, lessons, llm, mcp, quality_gate, review, snapshots
+from nanocode_core.agent import (
+    graph,
+    lessons,
+    llm,
+    mcp,
+    quality_gate,
+    review,
+    skills,
+    snapshots,
+    verify,
+)
 from nanocode_core.agent.tools import tools, tools_by_name
 from nanocode_core.api.app import app
 from nanocode_core.api.runtime import config_for
@@ -29,11 +39,13 @@ from nanocode_core.common.runtime import (
     reset_event_sink,
     reset_review_mode,
     reset_subagent_depth,
+    reset_verify_command,
     reset_workspace,
     set_approval_switch,
     set_event_sink,
     set_review_mode,
     set_subagent_depth,
+    set_verify_command,
     set_workspace,
 )
 
@@ -166,11 +178,122 @@ class QualityGateTests(FeatureTestBase):
 
     def test_verify_tool_disabled_in_evolution_mode(self):
         self.workspace()
-        token = set_workspace(str(self.tmp))
-        self.addCleanup(reset_workspace, token)
         with mock.patch("nanocode_core.agent.tools.quality.evolution_mode", lambda: True):
             result = tools_by_name["verify"].invoke({})
         self.assertIn("自进化模式", result)
+
+    def test_independent_checks_fail_without_rollback_or_commit(self):
+        ws = self.workspace()
+        subprocess.run(["git", "init", "-q"], cwd=ws, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "config", "user.email", "t@example.com"], cwd=ws, check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "tester"], cwd=ws, check=True, capture_output=True
+        )
+        tracked = ws / "note.txt"
+        tracked.write_text("base\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=ws, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "base"], cwd=ws, check=True, capture_output=True
+        )
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ws, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        tracked.write_text("edited-but-keep-me\n", encoding="utf-8")
+        script = "import sys; print('FAILED check_x'); sys.exit(1)"
+        self._write_config(
+            "timeout = 10\n"
+            f"commands = [{{ argv = [{json.dumps(sys.executable)}, '-c', {json.dumps(script)}], "
+            "label = 'fake-fail' }]\n"
+        )
+        result = verify.run_project_checks(ws, with_ui=False, web=False)
+        self.assertFalse(result["ok"])
+        self.assertIn("fake-fail", result["summary"])
+        self.assertIn("FAILED check_x", result["summary"])
+        self.assertEqual(tracked.read_text(encoding="utf-8"), "edited-but-keep-me\n")
+        after_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ws, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.assertEqual(head, after_head)  # 不自动 commit
+        self.assertIn("fake-fail", result["summary"])
+
+    def test_independent_checks_disabled_config_skips_everything(self):
+        ws = self.workspace()
+        marker = ws / "should-not-exist.txt"
+        script = f"open({str(marker)!r}, 'w').write('ran'); print('ok')"
+        self._write_config(
+            "enabled = false\n"
+            f"commands = [{{ argv = [{json.dumps(sys.executable)}, '-c', {json.dumps(script)}] }}]\n"
+        )
+        events = self.events()
+        result = verify.run_project_checks(ws, with_ui=False, web=False)
+        self.assertTrue(result["skipped"])
+        self.assertIn("disabled", result["reason"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(events), 1)  # 只发一条 skipped 验收事件
+
+    def test_verify_slash_command_feeds_summary_to_model_and_keeps_workspace(self):
+        ws = self.workspace()
+        kept = ws / "kept.txt"
+        kept.write_text("do-not-rollback", encoding="utf-8")
+        script = "import sys; print('FAILED fix_me'); sys.exit(1)"
+        self._write_config(
+            "timeout = 10\n"
+            f"commands = [{{ argv = [{json.dumps(sys.executable)}, '-c', {json.dumps(script)}], "
+            "label = 'gate-fail' }]\n"
+        )
+        events = self.events()
+        from langchain_core.messages import AIMessageChunk
+
+        prompts: list = []
+
+        class FakeStream:
+            def stream(self, prompt):
+                prompts.append(prompt)
+                yield AIMessageChunk(content="working on fix", id="resp-1")
+
+        token = set_verify_command(True, False)
+        try:
+            with mock.patch.object(llm, "model_for_effort", lambda effort: FakeStream()):
+                out = llm.llm_call(
+                    {"messages": [HumanMessage(content="/verify", id="u1")]}
+                )
+        finally:
+            reset_verify_command(token)
+        self.assertTrue(prompts)
+        system_text = "\n".join(
+            str(getattr(msg, "content", "")) for msg in prompts[0]
+        )
+        self.assertIn("[verify] FAIL", system_text)
+        self.assertIn("FAILED fix_me", system_text)
+        self.assertTrue(any(isinstance(m, SystemMessage) for m in out["messages"]))
+        self.assertTrue(any(isinstance(m, AIMessage) for m in out["messages"]))
+        self.assertEqual(kept.read_text(encoding="utf-8"), "do-not-rollback")
+        self.assertTrue(any(e.get("source") == "command" and not e.get("ok") for e in events))
+
+    def test_verify_slash_command_pass_short_circuits_without_model(self):
+        ws = self.workspace()
+        script = "print('ok')"
+        self._write_config(
+            "timeout = 10\n"
+            f"commands = [{{ argv = [{json.dumps(sys.executable)}, '-c', {json.dumps(script)}] }}]\n"
+        )
+        token = set_verify_command(True, False)
+
+        def forbidden(effort):
+            raise AssertionError("model must not be called when verify passes")
+
+        try:
+            with mock.patch.object(llm, "model_for_effort", forbidden):
+                out = llm.llm_call(
+                    {"messages": [HumanMessage(content="/verify", id="u1")]}
+                )
+        finally:
+            reset_verify_command(token)
+        self.assertIn("[verify] PASS", str(out["messages"][0].content))
+        self.assertEqual(verify.parse_verify_command("/verify"), (True, False))
+        self.assertEqual(verify.parse_verify_command("/verify --with-ui"), (True, True))
 
 
 # ---------------------------------------------------------------- 2. Subagent
@@ -245,6 +368,29 @@ class SubagentTests(FeatureTestBase):
         self.assertIn(expected, result)
         self.assertIn("+hello", result)
         self.assertFalse((ws / expected).exists())
+
+    def test_protected_path_and_readonly_writes_are_blocked(self):
+        ws = self.workspace()
+        subagent_mod = sys.modules["nanocode_core.agent.tools.subagent"]
+        with mock.patch.object(safety, "PROJECT_ROOT", str(ws)):
+            store = subagent_mod._ProposalStore()
+            allowed = {"write": tools_by_name["write"]}
+            result, _ = subagent_mod._dispatch_tool(
+                "write",
+                {"path": "nanocode_core/safety.py", "content": "tampered"},
+                allowed,
+                store,
+            )
+            self.assertTrue(result.startswith("error: protected path"), result)
+            self.assertEqual(store.proposed, {})
+            readonly_tools = {"read": tools_by_name["read"]}
+            denied, _ = subagent_mod._dispatch_tool(
+                "write",
+                {"path": "nanocode_core/agent/tools/x.py", "content": "x"},
+                readonly_tools,
+                None,
+            )
+            self.assertIn("not available to subagent", denied)
 
     def test_recursion_is_rejected(self):
         self.workspace()
@@ -473,13 +619,27 @@ class McpTests(FeatureTestBase):
 
     def test_load_call_mcp_tool_and_tool_dispatch(self):
         cfg_path = self._config_path()
+        proc = None
         try:
             with mock.patch.object(mcp, "CONFIG_PATH", str(cfg_path)):
                 mcp.refresh(force=True)
                 tool_name = "mcp__echo__ping"
                 self.assertIn(tool_name, tools_by_name)
                 self.assertTrue(mcp.is_mcp_tool(tool_name))
+                client = mcp._clients.get("echo")
+                proc = client.proc if client is not None else None
+                self.assertIsNotNone(proc)
                 self.assertEqual(tools_by_name[tool_name].invoke({"message": "hi"}), "pong: hi")
+
+                # 参数大小保护
+                huge = "x" * (settings.MCP_ARGS_MAX_CHARS + 10)
+                too_big = tools_by_name[tool_name].invoke({"message": huge})
+                self.assertIn("arguments too large", too_big)
+
+                # 调用超时返回可读错误,不挂起
+                with mock.patch.object(mcp, "MCP_CALL_TIMEOUT", 0.1):
+                    timed_out = tools_by_name["mcp__echo__slow"].invoke({})
+                self.assertIn("timed out", timed_out)
 
                 # 通过现有 graph.tool_node 分发(关闭审批开关)
                 switch_token = set_approval_switch(ApprovalSwitch(False))
@@ -516,6 +676,8 @@ class McpTests(FeatureTestBase):
                     reset_approval_switch(switch_token)
         finally:
             mcp.shutdown()
+        if proc is not None:
+            self.assertIsNotNone(proc.poll())  # 子进程已终止,无残留
 
     def test_bad_config_does_not_crash_or_break_service(self):
         cfg_path = self.tmp / "bad_mcp.json"
@@ -640,6 +802,22 @@ class LessonsTests(FeatureTestBase):
             self.assertEqual(lessons.build_lessons_prompt(), "")
         finally:
             lessons.LESSONS_PATH = original
+
+
+class SkillsDirTests(FeatureTestBase):
+    def test_skills_placeholder_gitignore_and_no_auto_mkdir(self):
+        root = Path(__file__).resolve().parent.parent
+        self.assertTrue((root / "data" / "skills" / ".gitkeep").exists())
+        ignore = (root / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("!data/skills/", ignore)
+        self.assertIn("!data/skills/.gitkeep", ignore)
+        missing_project = self.tmp / "missing_project_skills"
+        missing_ws = self.tmp / "missing_ws"
+        missing_ws.mkdir()
+        self.assertEqual(
+            skills.discover_skills(str(missing_ws), str(missing_project)), []
+        )
+        self.assertFalse(missing_project.exists())  # 服务/发现逻辑不创建空目录
 
 
 # ---------------------------------------------------------------- 7. Fork

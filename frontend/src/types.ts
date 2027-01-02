@@ -42,7 +42,7 @@ export type VerifyCommandPart = {
 /** 质量门禁结果(verify_result 事件) */
 export type VerifyPart = {
   kind: "verify";
-  source: "tool" | "auto";
+  source: "tool" | "auto" | "command";
   ok: boolean;
   skipped?: boolean;
   summary: string;

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from langchain.messages import HumanMessage, SystemMessage
 
 from nanocode_core import storage
-from nanocode_core.agent import llm, review
+from nanocode_core.agent import llm, review, verify as verify_checks
 from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, Session, get_session
 from nanocode_core.api.schemas import (
     ApproveRequest,
@@ -46,6 +46,8 @@ def spawn_worker_locked(
     approval: str | None = None,
     images: list[str] | None = None,
     review_mode: bool = False,
+    verify_request: bool = False,
+    verify_ui: bool = False,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
     session.stop_event.clear()
@@ -62,6 +64,8 @@ def spawn_worker_locked(
             approval,
             images,
             review_mode,
+            verify_request,
+            verify_ui,
         ),
         daemon=True,
     )
@@ -83,6 +87,8 @@ def start_run(
     images: list[str] | None = None,
     message: str | None = None,
     review_mode: bool = False,
+    verify_request: bool = False,
+    verify_ui: bool = False,
     precondition=None,
 ) -> StreamingResponse | JSONResponse:
     """拿到会话锁后启动一次运行并返回流式响应;拿不到锁/前置检查失败时返回错误响应。
@@ -108,6 +114,8 @@ def start_run(
             approval=approval,
             images=images,
             review_mode=review_mode,
+            verify_request=verify_request,
+            verify_ui=verify_ui,
         )
     except Exception as err:
         if session.lock.locked():
@@ -151,8 +159,9 @@ def chat(req: ChatRequest):
         session.workspace = workspace
         if req.evolution is not None:
             session.evolution = bool(req.evolution)
-        # /review 斜杠命令:本轮进入只读 Review 模式
+        # 斜杠命令:/review 只读审查; /verify [--with-ui] 普通模式独立验收
         is_review, _ = review.parse_review_command(message)
+        is_verify, verify_ui = verify_checks.parse_verify_command(message)
         # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
         spawn_worker_locked(
             session,
@@ -161,6 +170,8 @@ def chat(req: ChatRequest):
             message=message,
             images=images or None,
             review_mode=is_review,
+            verify_request=is_verify,
+            verify_ui=verify_ui,
         )
         # 新会话的默认值在建库时写入,这里把最终状态同步到库里(新建/更新都生效)
         storage.set_approval_required(session_id, session.approval_switch.enabled)

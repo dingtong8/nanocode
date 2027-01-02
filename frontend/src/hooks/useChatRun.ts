@@ -135,7 +135,12 @@ export function createEventHandler(store: ChatStore, parts: Part[]) {
       case "verify_result": {
         parts.push({
           kind: "verify",
-          source: event.source === "auto" ? "auto" : "tool",
+          source:
+            event.source === "auto"
+              ? "auto"
+              : event.source === "command"
+                ? "command"
+                : "tool",
           ok: Boolean(event.ok),
           skipped: Boolean(event.skipped),
           summary: String(event.summary || ""),
