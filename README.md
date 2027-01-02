@@ -88,12 +88,14 @@ nanocode_core/storage/ (SQLite)
 
 ## 人工审批（工具审批）
 
-`bash` / `write` / `edit` / `job_start` 会改动文件或执行命令，可以要求**先由用户批准才能执行**；只读工具（`read` / `grep` / `glob` / `web_search` / `web_fetch` / `todo`）永远不审批。要审批的工具由 `settings.APPROVAL_TOOLS` 定义。
+`bash` / `write` / `edit` / `job_start` 会改动文件或执行命令，可以要求**先由用户批准才能执行**；只读工具（`read` / `grep` / `glob` / `web_search` / `web_fetch` / `todo` / `git_diff` / `load_skill` / `verify`）按现有约定**永远不审批**（因此开关打开时 `glob` 等只读工具直接执行、不弹窗）。要审批的工具由 `safety.APPROVAL_TOOLS` / `settings.APPROVAL_TOOLS` 定义。
+
+- 审批判断统一收口到 `common/runtime.should_request_approval()`：每次判断都实时读取 `sessions.approval_required`（绑定会话时不再信任线程内缓存快照），`tool_node` 在工具分发前只调用这一处；子代理内对审批工具 fail-closed 拦截（`readwrite` 的 write/edit 仅产生不落盘提案，真正应用仍回主 Agent 审批闸门）。
 
 - 顶栏的「人工审批」开关是**会话级**的，以后端持久化字段 `sessions.approval_required` 为唯一真源；
 - **默认关闭**（`storage.DEFAULT_APPROVAL = False`），新会话直接执行，不弹窗；
 - 打开后**立即生效且本轮生效**：worker 启动/恢复前从会话记录重新读取开关，并共享同一个 `session.approval_switch` 对象，翻转后下一个工具调用就走新策略；已有会话的 `/api/chat` 请求体旧开关值不会覆盖后端真源；
-- 前端切换开关会等待 `/api/approval-mode` 返回确认值并以它为准，失败时回滚 UI 并提示；轮询、网络重连或页面回到前台时会从会话详情补齐 `pending_approval`，避免漏收审批事件导致无弹窗；
+- 前端切换开关调用 `/api/approval-mode`，**等后端落库并返回权威 `approval_required` 后才更新 UI**；失败时保持/回滚到先前状态并在横幅提示；轮询、网络重连或页面回到前台时会从会话详情补齐 `pending_approval`，避免漏收审批事件导致无弹窗；（新会话在首条消息发出前尚无会话记录，开关作为首条消息初始值随 `/api/chat` 一起落库。）
 - 持久化在 SQLite，重开会话 / 重启服务后保持；
 - 有待审批的工具调用时不允许关闭（前端置灰、后端也会拒绝）；
 - 命令行模式始终逐个 `[y/N]` 询问；

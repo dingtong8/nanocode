@@ -7,7 +7,13 @@ from fastapi import APIRouter
 
 from nanocode_core import jobs, storage
 from nanocode_core.agent import snapshots
-from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, config_for, get_session
+from nanocode_core.api.runtime import (
+    SESSIONS,
+    SESSIONS_LOCK,
+    config_for,
+    get_session,
+    reload_approval_required,
+)
 from nanocode_core.api.schemas import (
     ApprovalModeRequest,
     ForkRequest,
@@ -260,10 +266,12 @@ def approval_mode(req: ApprovalModeRequest):
         return {"ok": False, "error": "有工具调用等待人工审批，请先批准或拒绝"}
     session.approval_switch.enabled = bool(req.enabled)
     storage.set_approval_required(session_id, bool(req.enabled))
+    # 落库后回读,返回持久化确认值给前端
+    actual = reload_approval_required(session)
     return {
         "ok": True,
         "session_id": session_id,
-        "approval_required": bool(session.approval_switch.enabled),
+        "approval_required": bool(actual),
     }
 
 

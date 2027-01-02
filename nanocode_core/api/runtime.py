@@ -34,6 +34,10 @@ class Session:
     # 自进化模式(阶段 3 Web 入口设置;阶段 2 预留,默认 False)
     evolution: bool = False
 
+    def __post_init__(self) -> None:
+        # 审批开关绑定会话后,每次审批判断实时读取 sessions.approval_required
+        self.approval_switch.session_id = self.session_id
+
 
 # 仅在当前进程内有效;重启后按 session_id 重新创建,历史由 checkpoint 提供
 SESSIONS: dict[str, Session] = {}
@@ -63,6 +67,7 @@ def get_session(session_id: str) -> tuple[str, Session]:
 
 def reload_approval_required(session: Session) -> bool:
     """以后端会话持久化字段为准刷新进程内审批开关(worker 启动/恢复前调用)。"""
+    session.approval_switch.session_id = session.session_id
     meta = storage.get_session(session.session_id)
     if meta is not None:
         session.approval_switch.enabled = bool(meta["approval_required"])

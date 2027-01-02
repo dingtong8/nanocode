@@ -26,15 +26,16 @@ _stop_event: contextvars.ContextVar[threading.Event | None] = contextvars.Contex
 class ApprovalSwitch:
     """人工审批开关。
 
-    作为 ContextVar 的值按 worker 线程共享,而且是个可变对象——所以运行中途翻转
-    也会立即生效(下一次工具调用走新策略),即「本轮生效」。
+    Web 端绑定 session_id:每次审批判断都实时读取 sessions.approval_required(唯一真源),
+    不依赖可能过期的线程/进程内快照;未绑定会话时(CLI/单测)使用 enabled 快照。
     """
 
-    def __init__(self, enabled: bool = True):
+    def __init__(self, enabled: bool = True, session_id: str = ""):
         self.enabled = enabled
+        self.session_id = session_id
 
     def __repr__(self) -> str:  # 便于调试/日志
-        return f"ApprovalSwitch(enabled={self.enabled})"
+        return f"ApprovalSwitch(enabled={self.enabled}, session_id={self.session_id!r})"
 
 
 # None = 没有显式设置开关(CLI 场景),此时默认需要审批
@@ -103,10 +104,26 @@ def reset_approval_switch(token) -> None:
 
 
 def is_approval_required() -> bool:
-    """当前运行是否需要对 bash/write/edit 做人工审批。"""
+    """当前运行是否需要对审批工具做人工审批(唯一实时入口)。
+
+    绑定会话时每次调用都从 SQLite 重新读取 sessions.approval_required;
+    读取失败时回退到内存开关快照(可读/静默降级,不打断 Agent loop)。
+    未设置开关的 CLI 场景默认询问。
+    """
     switch = _approval_switch.get()
-    # 没设置开关(命令行)时保持询问;web 端会显式设置开关对象
-    return True if switch is None else switch.enabled
+    if switch is None:
+        return True
+    session_id = str(getattr(switch, "session_id", "") or "")
+    if session_id:
+        try:
+            from nanocode_core import storage
+
+            meta = storage.get_session(session_id)
+            if meta is not None:
+                return bool(meta["approval_required"])
+        except Exception:
+            pass
+    return bool(switch.enabled)
 
 
 def tool_requires_approval(tool_name: str) -> bool:

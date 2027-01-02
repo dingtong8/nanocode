@@ -843,6 +843,8 @@ class ApprovalSyncTests(FeatureTestBase):
         self.assertTrue(payload["approval_required"])
         self.assertTrue(session.approval_switch.enabled)
         self.assertTrue(storage.get_session(session_id)["approval_required"])
+        detail = self.client.get(f"/api/sessions/{session_id}").json()
+        self.assertTrue(detail["approval_required"])
 
         seen: dict = {}
 
@@ -876,6 +878,8 @@ class ApprovalSyncTests(FeatureTestBase):
         self.assertFalse(off["approval_required"])
         self.assertFalse(session.approval_switch.enabled)
         self.assertFalse(storage.get_session(session_id)["approval_required"])
+        detail = self.client.get(f"/api/sessions/{session_id}").json()
+        self.assertFalse(detail["approval_required"])
 
     def test_new_session_accepts_initial_approval_and_persists_before_worker(self):
         seen: dict = {}
@@ -945,42 +949,121 @@ class ApprovalSyncTests(FeatureTestBase):
         self.assertFalse(seen.get("after_toggle"))
 
     def test_central_approval_predicate_and_graph_gate(self):
+        class FakeTool:
+            def invoke(self, args):
+                return "executed"
+
+        def state_for(name: str) -> dict:
+            return {
+                "messages": [
+                    AIMessage(
+                        content="",
+                        id=f"a-{name}",
+                        tool_calls=[
+                            {
+                                "name": name,
+                                "args": {},
+                                "id": f"c-{name}",
+                                "type": "tool_call",
+                            }
+                        ],
+                    )
+                ]
+            }
+
+        self.assertEqual(set(settings.APPROVAL_TOOLS), {"bash", "write", "edit", "job_start"})
         token_on = set_approval_switch(ApprovalSwitch(True))
         try:
             for name in ("bash", "write", "edit", "job_start", "mcp__echo__ping"):
                 self.assertTrue(common_runtime.should_request_approval(name), name)
+            # 只读工具(含 glob)按现有约定不审批
+            self.assertNotIn("glob", settings.APPROVAL_TOOLS)
             self.assertFalse(common_runtime.should_request_approval("read"))
-            for name in ("bash", "write", "edit", "job_start"):
-                state = {
-                    "messages": [
-                        AIMessage(
-                            content="",
-                            id=f"a-{name}",
-                            tool_calls=[
-                                {
-                                    "name": name,
-                                    "args": {},
-                                    "id": f"c-{name}",
-                                    "type": "tool_call",
-                                }
-                            ],
-                        )
-                    ]
-                }
+            self.assertFalse(common_runtime.should_request_approval("glob"))
+            for name in sorted(settings.APPROVAL_TOOLS):
                 with mock.patch.object(
                     graph, "interrupt", side_effect=RuntimeError("approval-gate")
                 ) as gate:
                     with self.assertRaisesRegex(RuntimeError, "approval-gate"):
-                        graph.tool_node(state)
+                        graph.tool_node(state_for(name))
                     self.assertTrue(gate.called, name)
+            # 只读 glob 即使审批开启也直接执行,不触发 interrupt
+            with mock.patch.dict(graph.tools_by_name, {"glob": FakeTool()}), mock.patch.object(
+                graph, "interrupt", side_effect=AssertionError("glob must not be gated")
+            ):
+                out = graph.tool_node(state_for("glob"))
+            self.assertIn("executed", str(out["messages"][0].content))
         finally:
             reset_approval_switch(token_on)
         token_off = set_approval_switch(ApprovalSwitch(False))
         try:
             for name in ("bash", "write", "edit", "job_start", "mcp__echo__ping"):
                 self.assertFalse(common_runtime.should_request_approval(name), name)
+            # 关闭审批后 APPROVAL_TOOLS 每个工具都直接执行、不触发 interrupt
+            for name in sorted(settings.APPROVAL_TOOLS):
+                with mock.patch.dict(graph.tools_by_name, {name: FakeTool()}), mock.patch.object(
+                    graph, "interrupt", side_effect=AssertionError("must not interrupt")
+                ) as gate:
+                    out = graph.tool_node(state_for(name))
+                self.assertIn("executed", str(out["messages"][0].content))
+                self.assertFalse(gate.called, name)
         finally:
             reset_approval_switch(token_off)
+
+    def test_tool_node_reads_session_record_live_not_stale_thread_cache(self):
+        class FakeTool:
+            def invoke(self, args):
+                return "ran"
+
+        session_id, session = self._new_session(True)
+        token = set_approval_switch(session.approval_switch)
+        self.addCleanup(reset_approval_switch, token)
+        state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    id="a-live",
+                    tool_calls=[
+                        {
+                            "name": "bash",
+                            "args": {"cmd": "echo hi"},
+                            "id": "c-live",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            ]
+        }
+        # 线程/会话内存快照为 False,但数据库仍是 True(审批挂起恢复场景):
+        # 必须实时读库并重新进入 interrupt 闸门,不能直接执行。
+        session.approval_switch.enabled = False
+        with mock.patch.dict(graph.tools_by_name, {"bash": FakeTool()}), mock.patch.object(
+            graph, "interrupt", return_value="approve"
+        ) as gate:
+            out = graph.tool_node(state)
+        self.assertTrue(gate.called)
+        self.assertIn("ran", str(out["messages"][0].content))
+
+        # 反过来:内存快照为 True 但数据库已关闭 -> 立即跟随数据库,不再弹窗
+        storage.set_approval_required(session_id, False)
+        session.approval_switch.enabled = True
+        with mock.patch.dict(graph.tools_by_name, {"bash": FakeTool()}), mock.patch.object(
+            graph, "interrupt", side_effect=AssertionError("must not interrupt")
+        ) as gate:
+            out = graph.tool_node(state)
+        self.assertFalse(gate.called)
+        self.assertIn("ran", str(out["messages"][0].content))
+
+    def test_approval_tools_fail_closed_inside_subagent(self):
+        subagent_mod = sys.modules["nanocode_core.agent.tools.subagent"]
+        store = subagent_mod._ProposalStore()
+        allowed = {"bash": tools_by_name["bash"], "write": tools_by_name["write"]}
+        for name, args, proposal_store in (
+            ("bash", {"cmd": "echo hi"}, store),
+            ("write", {"path": "x.txt", "content": "x"}, None),
+        ):
+            result, _ = subagent_mod._dispatch_tool(name, args, allowed, proposal_store)
+            self.assertIn("approval-required tool cannot execute inside subagent", result)
 
 
 class SkillsDirTests(FeatureTestBase):

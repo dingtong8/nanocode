@@ -24,6 +24,7 @@ from nanocode_core.common.runtime import (
     reset_subagent_depth,
     set_subagent_depth,
     subagent_depth,
+    tool_requires_approval,
     workspace,
 )
 from nanocode_core.common.text import message_text, middle_truncate
@@ -129,6 +130,12 @@ def _dispatch_tool(name: str, args: dict, allowed: dict, store: _ProposalStore |
     """在子代理内执行一次工具调用;返回 (结果文本, 访问过的文件路径)。"""
     if name not in allowed:
         return f"error: tool not available to subagent: {name}", None
+    # fail-closed:审批工具绝不能在子代理内直接执行。readwrite 的 write/edit 仅记录
+    # 不落盘提案,真正应用必须回到主 Agent 的统一审批闸门;其余审批工具一律拒绝。
+    if tool_requires_approval(name) and not (
+        store is not None and name in ("write", "edit")
+    ):
+        return f"error: approval-required tool cannot execute inside subagent: {name}", None
     if name == "read" and store is not None:
         path = str(args.get("path") or "")
         if path and path in store.proposed:

@@ -133,9 +133,9 @@ export function useSessions(
       return;
     }
     if (approvalSaving) return;
-    store.setApprovalRequired(next); // 乐观更新,失败回滚
     setApprovalSaving(true);
     try {
+      // 等后端落库并返回确认值后才更新 UI;失败保持/回滚到先前状态并提示
       const saved = await setApprovalMode(id, next);
       store.setApprovalRequired(Boolean(saved.approval_required));
     } catch (err) {
