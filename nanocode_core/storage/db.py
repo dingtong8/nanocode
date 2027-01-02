@@ -71,18 +71,66 @@ _conn.execute(
         approval_required INTEGER NOT NULL DEFAULT 0,
         reasoning_effort TEXT NOT NULL DEFAULT 'high',
         workspace  TEXT NOT NULL DEFAULT '',
-        evolution  INTEGER NOT NULL DEFAULT 0
+        evolution  INTEGER NOT NULL DEFAULT 0,
+        parent_session_id TEXT NOT NULL DEFAULT '',
+        fork_from_message_id TEXT NOT NULL DEFAULT ''
     )
     """
 )
-# 旧库迁移:阶段 3 新增的 evolution 列(会话级自进化模式开关)
+# 旧库迁移:进化开关 / 会话 fork 关联字段
 _session_columns = {
     row["name"] for row in _conn.execute("PRAGMA table_info(sessions)").fetchall()
 }
-if "evolution" not in _session_columns:
-    _conn.execute("ALTER TABLE sessions ADD COLUMN evolution INTEGER NOT NULL DEFAULT 0")
+for _column, _ddl in (
+    ("evolution", "ALTER TABLE sessions ADD COLUMN evolution INTEGER NOT NULL DEFAULT 0"),
+    (
+        "parent_session_id",
+        "ALTER TABLE sessions ADD COLUMN parent_session_id TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "fork_from_message_id",
+        "ALTER TABLE sessions ADD COLUMN fork_from_message_id TEXT NOT NULL DEFAULT ''",
+    ),
+):
+    if _column not in _session_columns:
+        _conn.execute(_ddl)
 _conn.execute(
     "CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions (updated_at DESC)"
+)
+# 每轮 write/edit 的文件前后快照(用于按助手消息一键回滚;不依赖 git)
+_conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS file_snapshots (
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        before_content TEXT,
+        after_content TEXT,
+        existed INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        skip_reason TEXT NOT NULL DEFAULT '',
+        undone INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        undone_at REAL,
+        PRIMARY KEY (session_id, message_id, path)
+    )
+    """
+)
+_conn.execute(
+    "CREATE INDEX IF NOT EXISTS idx_file_snapshots_session ON file_snapshots (session_id)"
+)
+_conn.execute(
+    """
+    CREATE TABLE IF NOT EXISTS rollback_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        ok INTEGER NOT NULL DEFAULT 0,
+        detail TEXT NOT NULL DEFAULT ''
+    )
+    """
 )
 # 进程启动时不存在任何运行中的 worker;上次异常退出遗留的 running 标记改为 stopped,
 # 由 checkpoint 的挂起任务状态决定是否真正可恢复。

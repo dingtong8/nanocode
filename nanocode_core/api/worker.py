@@ -24,13 +24,17 @@ from nanocode_core.api.snapshot import (
 from nanocode_core.common.runtime import (
     ApprovalSwitch,
     reset_approval_switch,
+    reset_event_sink,
     reset_evolution_mode,
     reset_reasoning_effort,
+    reset_review_mode,
     reset_stop_event,
     reset_workspace,
     set_approval_switch,
+    set_event_sink,
     set_evolution_mode,
     set_reasoning_effort,
+    set_review_mode,
     set_stop_event,
     set_workspace,
     workspace,
@@ -249,6 +253,7 @@ def agent_worker(
     compact_request: dict | None = None,
     approval: str | None = None,
     images: list[str] | None = None,
+    review: bool = False,
 ):
     """在后台线程运行 LangGraph agent,把流式事件推入队列。
 
@@ -274,6 +279,10 @@ def agent_worker(
         jobs.set_session(session.session_id),
         # 自进化模式开关(阶段 3 入口设置;阶段 2 预留)
         set_evolution_mode(session.evolution),
+        # 附加事件(verify_result / subagent_start/end)直接写入当前流的队列
+        set_event_sink(events.put),
+        # Review 模式(只读审查 git diff)
+        set_review_mode(review),
     ]
     interrupted = False
     try:
@@ -325,6 +334,8 @@ def agent_worker(
         reset_workspace(tokens[3])
         jobs.reset_session(tokens[4])
         reset_evolution_mode(tokens[5])
+        reset_event_sink(tokens[6])
+        reset_review_mode(tokens[7])
         stopped = session.stop_event.is_set()
         pending = finish_session(session)
         if stopped or interrupted:

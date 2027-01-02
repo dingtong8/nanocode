@@ -22,7 +22,7 @@ export type ToolPart = {
   awaiting?: boolean;
 };
 
-/** 待人工审批的工具调用(bash / write / edit) */
+/** 待人工审批的工具调用(bash / write / edit / MCP 工具) */
 export type ApprovalRequest = {
   /** tool_call_id */
   id: string;
@@ -30,10 +30,53 @@ export type ApprovalRequest = {
   args: Record<string, unknown>;
 };
 
-export type Part = TextPart | ImagePart | ReasoningPart | ToolPart;
+/** 质量门禁(verify / 自动后置检查)的单条命令结果 */
+export type VerifyCommandPart = {
+  command: string;
+  ok: boolean;
+  status?: string;
+  exit_code?: number | null;
+  key_lines?: string[];
+};
+
+/** 质量门禁结果(verify_result 事件) */
+export type VerifyPart = {
+  kind: "verify";
+  source: "tool" | "auto";
+  ok: boolean;
+  skipped?: boolean;
+  summary: string;
+  commands: VerifyCommandPart[];
+};
+
+/** 子代理事件(subagent_start / subagent_end) */
+export type SubagentPart = {
+  kind: "subagent";
+  id: string;
+  task: string;
+  mode: string;
+  running: boolean;
+  ok?: boolean;
+  summary?: string;
+  elapsed?: number;
+  artifacts?: string[];
+  error?: string;
+};
+
+export type Part =
+  | TextPart
+  | ImagePart
+  | ReasoningPart
+  | ToolPart
+  | VerifyPart
+  | SubagentPart;
 
 export type Turn = {
   role: "user" | "assistant";
+  /** checkpoint 消息 id(用于从此处分支/回滚该轮修改) */
+  id?: string;
+  /** 该助手消息修改过且尚未回滚的文件列表 */
+  rollback_files?: string[];
   parts: Part[];
 };
 
@@ -78,6 +121,9 @@ export type SessionMeta = {
   reasoning_effort: ReasoningEffort;
   /** 工作区目录(绝对路径;空串 = 用默认工作区) */
   workspace: string;
+  /** fork 来源会话 / 消息 id(非分支会话为空串/缺省) */
+  parent_session_id?: string;
+  fork_from_message_id?: string;
 };
 
 /** 单个会话详情:元数据 + 由 checkpoint 还原出的对话历史 */

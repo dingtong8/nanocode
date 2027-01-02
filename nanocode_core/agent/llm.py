@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from nanocode_core import config, storage
+from nanocode_core.agent import review
 from nanocode_core.agent.history import ensure_tool_results
 from nanocode_core.agent.lessons import build_lessons_prompt
 from nanocode_core.agent.skills import build_skills_prompt
@@ -18,6 +19,7 @@ from nanocode_core.common.runtime import (
     current_reasoning_effort,
     evolution_mode,
     is_cancelled,
+    review_mode,
     workspace,
 )
 from nanocode_core.settings import (
@@ -26,6 +28,7 @@ from nanocode_core.settings import (
     DEFAULT_REASONING_EFFORT,
     MODEL,
     REASONING_EFFORTS,
+    REVIEW_ALLOWED_TOOLS,
     SUMMARY_MAX_TOKENS,
 )
 
@@ -62,9 +65,19 @@ def chat_model(max_tokens: int | None = None):
         return cached
 
 
+def active_tools():
+    """当前模式可用的工具列表:Review 模式只暴露只读白名单。"""
+    if review_mode():
+        return [tool for tool in tools if tool.name in REVIEW_ALLOWED_TOOLS]
+    return tools
+
+
 def model_with_tools():
     """当前生效 key 对应的、已绑定工具集的模型(每次运行取一次,换 key 即可生效)"""
-    return chat_model().bind_tools(tools)
+    from nanocode_core.agent import mcp
+
+    mcp.refresh_if_changed()  # 配置文件变化时重载 MCP 动态工具
+    return chat_model().bind_tools(active_tools())
 
 
 def model_for_effort(effort: str):
@@ -114,6 +127,12 @@ def llm_call(state: dict, config: RunnableConfig | None = None):
     # 已请求暂停:在此 interrupt,当前节点不产生结果;resume 时从这里重新调用模型
     if is_cancelled():
         interrupt({"reason": "stopped by user", "node": "llm_call"})
+
+    # Review 模式先检查 git 状态:无 git / 无未提交改动时不调用模型,直接给出清晰提示
+    if new_round and review_mode():
+        can_review, notice = review.precheck(workspace())
+        if not can_review:
+            return {"messages": [AIMessage(content=notice)], "llm_calls": llm_calls}
 
     prompt = [
         SystemMessage(content=build_system_prompt(state.get("summary") or ""))
@@ -170,8 +189,12 @@ EVOLUTION_PROMPT = (
     "immediately with the failure reason; the user decides whether to start another "
     "evolution. Do not retry in the same turn.\n"
     "- Only edit files inside EVOLVABLE_PATHS. Never attempt to modify protected paths "
-    "(safety.py, verify.py, lessons.py, graph.py, settings.py, api/, storage/, common/, "
-    "evals/, data/, pyproject.toml, uv.lock, .git/ ...): write/edit rejects them.\n"
+    "(safety.py, verify.py, acceptance.py, quality_gate.py, lessons.py, graph.py, "
+    "settings.py, api/, storage/, common/, evals/, data/, pyproject.toml, uv.lock, .git/ ...): "
+    "write/edit rejects them.\n"
+    "- MCP tools (mcp__*), subagent and background jobs are disabled in evolution mode; "
+    "custom verify.toml commands are not run here — the built-in verify chain covers "
+    "compileall + evals + frontend build.\n"
     "- bash in this mode only allows a small read-only/verify whitelist (git status/diff/"
     "log/show/ls-files, ls, pwd, uv run python -m compileall ..., "
     "uv run python evals/runner.py --json). No shell redirection or arbitrary commands; "
@@ -192,12 +215,17 @@ def build_system_prompt(summary: str = "") -> str:
         "Use web_search for up-to-date or external information (library docs, releases, error\n"
         "messages, API references) and web_fetch to read a specific page in full. Cite the\n"
         "URLs you used. Do not use web tools when local files already answer the question.\n"
+        "After changing code, call verify to run the project's test/build quality gate and fix\n"
+        "failures before finishing. Use subagent for bounded isolated subtasks or patch proposals\n"
+        "instead of bloating this conversation.\n"
         "For long-running processes (dev servers, watchers: npm run dev, vite, uvicorn, ...)\n"
         "use job_start instead of bash — bash waits for the command and times out after\n"
         f"{BASH_TIMEOUT}s. Manage them with job_list / job_logs / job_stop."
     )
     if evolution_mode():
         prompt += EVOLUTION_PROMPT
+    if review_mode():
+        prompt += review.REVIEW_PROMPT
     lessons = build_lessons_prompt()
     if lessons:
         prompt += "\n\n" + lessons

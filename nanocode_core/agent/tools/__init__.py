@@ -16,8 +16,11 @@ evals/ 行为级安全用例(write_protected_*、bash_sandbox 等)兜底:删除�
 
 from nanocode_core.agent.tools.background import job_list, job_logs, job_start, job_stop
 from nanocode_core.agent.tools.files import edit, glob, grep, read, write
+from nanocode_core.agent.tools.git import git_diff
+from nanocode_core.agent.tools.quality import verify
 from nanocode_core.agent.tools.shell import bash
 from nanocode_core.agent.tools.skills import load_skill
+from nanocode_core.agent.tools.subagent import subagent
 from nanocode_core.agent.tools.todo import todo
 from nanocode_core.agent.tools.web import web_fetch, web_search
 
@@ -28,7 +31,10 @@ tools = [
     edit,
     grep,
     glob,
+    git_diff,
     todo,
+    verify,
+    subagent,
     web_search,
     web_fetch,
     job_start,
@@ -38,3 +44,9 @@ tools = [
     load_skill,
 ]
 tools_by_name = {each.name: each for each in tools}
+
+# MCP 动态工具:注册进同一份 tools / tools_by_name,复用模型绑定、审批、分发机制
+from nanocode_core.agent import mcp as _mcp  # noqa: E402  (避免顶部循环导入)
+
+_mcp.configure_registry(tools, tools_by_name)
+_mcp.refresh_if_changed()

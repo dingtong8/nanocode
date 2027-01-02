@@ -47,6 +47,10 @@ export function ApprovalModal({
         <div className="approval-body">
           {request.name === "bash" ? (
             <pre className="approval-cmd">{argText(request.args, "cmd")}</pre>
+          ) : request.name.startsWith("mcp__") ? (
+            <pre className="approval-content">
+              {preview(JSON.stringify(request.args || {}, null, 2))}
+            </pre>
           ) : (
             <>
               <div className="approval-path">{path}</div>

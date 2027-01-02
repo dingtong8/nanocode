@@ -808,9 +808,194 @@ body {
   text-align: center;
 }
 
-.turn.user {
+.turn {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.turn.user {
+  align-items: flex-end;
+}
+
+.turn-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+
+.turn-action {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.turn-action:hover:not(:disabled) {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--border);
+  background: var(--panel);
+}
+
+.turn-action.rollback:hover:not(:disabled) {
+  color: var(--amber, #d29922);
+}
+
+.turn-action:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* 质量门禁结果徽章/折叠详情 */
+.verify-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--green);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+}
+
+.verify-card.fail {
+  border-left-color: var(--red);
+}
+
+.verify-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.verify-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.verify-badge {
+  font-weight: 600;
+  color: var(--green);
+}
+
+.verify-card.fail .verify-badge {
+  color: var(--red);
+}
+
+.verify-source {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.verify-summary {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
+}
+
+/* 子代理折叠卡片 */
+.subagent-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+}
+
+.subagent-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  min-width: 0;
+}
+
+.subagent-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.subagent-badge {
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.subagent-badge.ok {
+  color: var(--green);
+}
+
+.subagent-badge.fail {
+  color: var(--red);
+}
+
+.subagent-mode {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.subagent-task {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-body {
+  border-top: 1px solid var(--border);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg);
+}
+
+.subagent-summary {
+  margin: 0;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.subagent-error {
+  color: var(--red);
+  font-size: 11.5px;
+}
+
+.subagent-artifacts,
+.subagent-meta {
+  color: var(--muted);
+  font-size: 11px;
+  word-break: break-word;
 }
 
 .user-bubble {

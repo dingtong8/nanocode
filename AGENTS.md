@@ -47,7 +47,8 @@ $env:MODEL = deepseek-chat      # 可选，默认 deepseek-flash
 - 前端在 frontend/（Vite + React + TS）；改过前端后需在 frontend 下 npm run build，生成 frontend/dist 由后端托管（dist 已 gitignore）。
 - 所有生成数据都放在项目根目录的 data/（例如 data/nanocode.db、data/config.json），不写到项目目录之外；data/ 下的运行数据已在 .gitignore 中忽略。
 - Skills 只扫描项目内目录：`data/skills/`（项目级）与 `<工作区>/.nanocode/skills/`（工作区级），不引入 `~/` 下的技能目录；每个技能一个目录 + `SKILL.md`（frontmatter 含 `name`/`description`）。
-- 单元测试：`uv run python -m unittest discover -s tests -v`（覆盖 Skills、输入补全、CodeDock 端点、自进化安全与 checkpoint 清理；临时目录建在项目 data/ 内并清理）。
+- 单元测试：`uv run python -m unittest discover -s tests -v`（覆盖 Skills、输入补全、CodeDock 端点、自进化安全、checkpoint 清理，以及 verify 质量门禁、subagent、回滚、MCP、/review、lessons、fork；临时目录建在项目 data/ 内并清理）。
+- 工程能力：`verify.toml`/`pyproject.toml [tool.nanocode.verify]` 配置质量门禁；MCP 配置固定在项目根 `.nanocode/mcp.json`（仅 stdio，不读用户主目录）；回滚快照存现有 SQLite；`/review` 只读审查未提交 git diff。
 - 交付验收：`uv run python -m nanocode_core.agent.acceptance --with-ui --json`（后端 Web 冒烟 + 前端 SSR 组件/构建产物冒烟；无真实浏览器 E2E，因项目未安装 Playwright/jsdom）。
 - 前端 CodeDock 走懒加载（`frontend/src/components/CodeDock.tsx` + `useCodePanel.ts`），高亮复用 `utils/highlight.ts`（highlight.js）；输入补全在 `useInputCompletion.ts` + 后端 `/api/completion`；不新增 npm/Python 依赖，不引入 LSP。
 - 上下文窗口默认 1M tokens，可用环境变量 `NANOCODE_CONTEXT_WINDOW` 覆盖（正整数）。

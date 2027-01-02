@@ -115,7 +115,11 @@ def messages_to_turns(
             for url in image_urls(msg.content):
                 user_parts.append({"kind": "image", "url": url})
             turns.append(
-                {"role": "user", "parts": user_parts or [{"kind": "text", "text": ""}]}
+                {
+                    "role": "user",
+                    "id": str(getattr(msg, "id", None) or ""),
+                    "parts": user_parts or [{"kind": "text", "text": ""}],
+                }
             )
         elif isinstance(msg, AIMessage):
             parts: list[dict] = []
@@ -138,7 +142,13 @@ def messages_to_turns(
                     tool_parts[call["id"]] = part
                 parts.append(part)
             if parts:
-                turns.append({"role": "assistant", "parts": parts})
+                turns.append(
+                    {
+                        "role": "assistant",
+                        "id": str(getattr(msg, "id", None) or ""),
+                        "parts": parts,
+                    }
+                )
         elif isinstance(msg, ToolMessage):
             part = tool_parts.get(msg.tool_call_id)
             if part is not None:

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from langchain.messages import HumanMessage, SystemMessage
 
 from nanocode_core import storage
-from nanocode_core.agent import llm
+from nanocode_core.agent import llm, review
 from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, Session, get_session
 from nanocode_core.api.schemas import (
     ApproveRequest,
@@ -45,6 +45,7 @@ def spawn_worker_locked(
     compact_request: dict | None = None,
     approval: str | None = None,
     images: list[str] | None = None,
+    review_mode: bool = False,
 ) -> None:
     """在已持有 session.lock 的前提下启动 worker;启动失败会释放锁。"""
     session.stop_event.clear()
@@ -53,7 +54,15 @@ def spawn_worker_locked(
     )
     thread = threading.Thread(
         target=agent_worker,
-        args=(session, events, user_message, compact_request, approval, images),
+        args=(
+            session,
+            events,
+            user_message,
+            compact_request,
+            approval,
+            images,
+            review_mode,
+        ),
         daemon=True,
     )
     try:
@@ -73,6 +82,7 @@ def start_run(
     approval: str | None = None,
     images: list[str] | None = None,
     message: str | None = None,
+    review_mode: bool = False,
     precondition=None,
 ) -> StreamingResponse | JSONResponse:
     """拿到会话锁后启动一次运行并返回流式响应;拿不到锁/前置检查失败时返回错误响应。
@@ -97,6 +107,7 @@ def start_run(
             compact_request=compact_request,
             approval=approval,
             images=images,
+            review_mode=review_mode,
         )
     except Exception as err:
         if session.lock.locked():
@@ -140,9 +151,16 @@ def chat(req: ChatRequest):
         session.workspace = workspace
         if req.evolution is not None:
             session.evolution = bool(req.evolution)
+        # /review 斜杠命令:本轮进入只读 Review 模式
+        is_review, _ = review.parse_review_command(message)
         # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
         spawn_worker_locked(
-            session, events, message, message=message, images=images or None
+            session,
+            events,
+            message,
+            message=message,
+            images=images or None,
+            review_mode=is_review,
         )
         # 新会话的默认值在建库时写入,这里把最终状态同步到库里(新建/更新都生效)
         storage.set_approval_required(session_id, session.approval_switch.enabled)

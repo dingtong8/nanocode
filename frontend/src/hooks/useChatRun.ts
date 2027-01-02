@@ -4,7 +4,7 @@ import { chatStream } from "../api";
 import type { AgentEvent } from "../api";
 import { CANCELLED_RESULT, DEFAULT_CONTEXT, TOKEN_FLUSH_MS } from "../constants";
 import type { ChatStore } from "./useChatStore";
-import type { Part, ToolPart } from "../types";
+import type { Part, SubagentPart, ToolPart } from "../types";
 import type { PendingImage } from "./useAttachments";
 import {
   cancelRunningParts,
@@ -130,6 +130,58 @@ export function createEventHandler(store: ChatStore, parts: Part[]) {
           store.applyTurns(markAwaitingTurns(store.turnsRef.current, event.id));
         }
         store.setApproval({ id: event.id, name: event.name, args: event.args });
+        break;
+      }
+      case "verify_result": {
+        parts.push({
+          kind: "verify",
+          source: event.source === "auto" ? "auto" : "tool",
+          ok: Boolean(event.ok),
+          skipped: Boolean(event.skipped),
+          summary: String(event.summary || ""),
+          commands: (event.commands || []).map((item) => ({
+            command: String(item.command || ""),
+            ok: Boolean(item.ok),
+            status: item.status,
+            exit_code: item.exit_code ?? null,
+            key_lines: item.key_lines || [],
+          })),
+        });
+        commit();
+        break;
+      }
+      case "subagent_start": {
+        parts.push({
+          kind: "subagent",
+          id: event.id,
+          task: event.task,
+          mode: event.mode,
+          running: true,
+        });
+        commit();
+        break;
+      }
+      case "subagent_end": {
+        let part = parts.find(
+          (item): item is SubagentPart => item.kind === "subagent" && item.id === event.id,
+        );
+        if (!part) {
+          part = {
+            kind: "subagent",
+            id: event.id,
+            task: event.summary || "",
+            mode: event.mode || "readonly",
+            running: true,
+          };
+          parts.push(part);
+        }
+        part.running = false;
+        part.ok = Boolean(event.ok);
+        part.summary = event.summary || "";
+        part.elapsed = event.elapsed;
+        part.artifacts = event.artifacts || [];
+        part.error = event.error || "";
+        commit();
         break;
       }
       case "stopped": {

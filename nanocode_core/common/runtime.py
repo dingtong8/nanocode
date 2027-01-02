@@ -6,6 +6,7 @@ CLI 不设置就走默认值。这样同一个进程能同时跑多个会话而�
 
 import contextvars
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from nanocode_core.settings import DEFAULT_CWD, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS
@@ -49,6 +50,21 @@ _workspace: contextvars.ContextVar[str] = contextvars.ContextVar(
 # bash 走安全命令白名单。阶段 2 先只预留开关与严格/宽松分支。
 _evolution_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "nanocode_evolution_mode", default=False
+)
+
+# Review 模式:只读审查当前 git diff,工具集限制为只读工具
+_review_mode: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "nanocode_review_mode", default=False
+)
+
+# 子代理递归深度(max depth 1: 子代理内部不能再创建 subagent)
+_subagent_depth: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "nanocode_subagent_depth", default=0
+)
+
+# 当前运行的事件推送回调(worker 设置成 events.put;CLI 为 None 时静默丢弃)
+_event_sink: contextvars.ContextVar[Callable[[dict], None] | None] = contextvars.ContextVar(
+    "nanocode_event_sink", default=None
 )
 
 
@@ -124,6 +140,52 @@ def reset_evolution_mode(token) -> None:
 def evolution_mode() -> bool:
     """当前运行是否处于自进化模式(阶段 3 预留)。"""
     return _evolution_mode.get()
+
+
+# ------------------------------------------------------------- Review / Subagent
+def set_review_mode(enabled: bool):
+    return _review_mode.set(bool(enabled))
+
+
+def reset_review_mode(token) -> None:
+    _review_mode.reset(token)
+
+
+def review_mode() -> bool:
+    """当前运行是否处于只读 Review 模式。"""
+    return _review_mode.get()
+
+
+def set_subagent_depth(depth: int):
+    return _subagent_depth.set(max(0, int(depth)))
+
+
+def reset_subagent_depth(token) -> None:
+    _subagent_depth.reset(token)
+
+
+def subagent_depth() -> int:
+    return _subagent_depth.get()
+
+
+# ------------------------------------------------------------- 事件推送
+def set_event_sink(sink: Callable[[dict], None] | None):
+    return _event_sink.set(sink)
+
+
+def reset_event_sink(token) -> None:
+    _event_sink.reset(token)
+
+
+def emit_event(event: dict) -> None:
+    """把附加事件(verify_result / subagent_* 等)推给当前运行的流式队列;失败静默忽略。"""
+    sink = _event_sink.get()
+    if sink is None:
+        return
+    try:
+        sink(event)
+    except Exception:
+        pass
 
 
 def resolve_workspace(path: str | None) -> tuple[str, str]:

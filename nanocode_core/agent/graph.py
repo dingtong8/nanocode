@@ -9,12 +9,13 @@
 
 from typing import Annotated, Literal, TypedDict
 
-from langchain.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
+from langchain.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import interrupt
 
-from nanocode_core.agent import lessons, verify
+from nanocode_core.agent import lessons, mcp, quality_gate, snapshots, verify
 from nanocode_core.agent.compact import compact_node, needs_compaction
 from nanocode_core.agent.history import pending_tool_call
 from nanocode_core.agent.llm import llm_call
@@ -23,14 +24,17 @@ from nanocode_core.common.runtime import (
     evolution_mode,
     is_approval_required,
     is_cancelled,
+    review_mode,
     workspace,
 )
 from nanocode_core.safety import check_evolution_bash_command
 from nanocode_core.settings import (
     APPROVAL_TOOLS,
     CANCELLED_TOOL_RESULT,
+    MCP_APPROVAL_PREFIX,
     MAX_LLM_CALLS,
     REJECTED_TOOL_RESULT,
+    REVIEW_ALLOWED_TOOLS,
 )
 from nanocode_core.storage import checkpointer
 
@@ -60,7 +64,27 @@ STEP_LIMIT_NOTICE = (
 
 
 # ---------------------------------------------------------------- 节点
-def tool_node(state: dict):
+def _issuing_message_id(messages: list[AnyMessage], tool_call_id: str) -> str:
+    """找到发起该 tool_call 的 AIMessage id(用于把文件快照归属到助手消息)。"""
+    for msg in reversed(messages):
+        if isinstance(msg, AIMessage):
+            for call in msg.tool_calls:
+                if call.get("id") == tool_call_id:
+                    return str(getattr(msg, "id", None) or "")
+    return ""
+
+
+def _batch_tool_names(state: dict) -> set[str]:
+    """最近一批 tool_calls 的工具名(供后置质量门禁判断是否发生写/改)。"""
+    for msg in reversed(state.get("messages") or []):
+        if isinstance(msg, HumanMessage):
+            return set()
+        if isinstance(msg, AIMessage) and msg.tool_calls:
+            return {str(call.get("name") or "") for call in msg.tool_calls}
+    return set()
+
+
+def tool_node(state: dict, config: RunnableConfig | None = None):
     """执行下一个尚未完成的工具调用;每个 superstep 只执行一个,便于暂停/续跑不重复已完成项。"""
 
     # 已请求暂停:在执行工具前 interrupt,保证不会产生副作用,resume 后从这里继续
@@ -73,8 +97,19 @@ def tool_node(state: dict):
 
     name = tool_call["name"]
 
-    # 自进化模式:白名单外的 bash 与后台任务直接拒绝(不进入审批流程;即使
-    # shell.py/background.py 里的调用点被改掉,这里仍会兜底拦截)。
+    # Review 模式:强制只读白名单,即使模型尝试调用写/执行工具也直接拒绝
+    if review_mode() and name not in REVIEW_ALLOWED_TOOLS:
+        return {
+            "messages": [
+                ToolMessage(
+                    content=f"error: review mode is read-only; tool not allowed: {name}",
+                    tool_call_id=tool_call["id"],
+                )
+            ]
+        }
+
+    # 自进化模式:白名单外的 bash 与后台任务/MCP/子代理直接拒绝(不进入审批流程;
+    # 即使工具实现被改掉,这里仍会兜底拦截)。
     if evolution_mode():
         if name == "bash":
             blocked = check_evolution_bash_command(str(tool_call["args"].get("cmd") or ""))
@@ -93,14 +128,34 @@ def tool_node(state: dict):
                     )
                 ]
             }
+        elif name == "subagent":
+            return {
+                "messages": [
+                    ToolMessage(
+                        content="error: evolution mode does not allow subagent tool calls",
+                        tool_call_id=tool_call["id"],
+                    )
+                ]
+            }
+        elif mcp.is_mcp_tool(name) or name.startswith(MCP_APPROVAL_PREFIX):
+            return {
+                "messages": [
+                    ToolMessage(
+                        content="error: evolution mode does not allow MCP tools",
+                        tool_call_id=tool_call["id"],
+                    )
+                ]
+            }
 
-    # 人工审批闸门:开关打开时,bash / write / edit 必须经用户批准才执行。
+    # 人工审批闸门:开关打开时,bash / write / edit / job_start 以及 MCP 动态工具
+    # 必须经用户批准才执行。
     # 这个 interrupt 调用位置固定,只有「本次运行是否开启审批」决定要不要弹窗
     # (开关在运行期不变时配对稳定——LangGraph 按调用顺序把 resume 值配给
     # interrupt(),恢复时该调用直接拿到 approve/reject,不会重复弹窗)。
     # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门开启,
     # 否则那个 resume 值没有 interrupt() 去消费(见 api/worker.py)。
-    if name in APPROVAL_TOOLS and is_approval_required():
+    needs_approval = name in APPROVAL_TOOLS or mcp.is_mcp_tool(name)
+    if needs_approval and is_approval_required():
         decision = interrupt(
             {
                 "reason": "approval",
@@ -119,6 +174,16 @@ def tool_node(state: dict):
                 ]
             }
 
+    # 写入/编辑前记录文件快照(用于按助手消息一键回滚;失败静默跳过)
+    thread_id = str(((config or {}).get("configurable") or {}).get("thread_id") or "")
+    pending_snapshot = None
+    if thread_id and name in ("write", "edit"):
+        message_id = _issuing_message_id(state["messages"], str(tool_call["id"]))
+        if message_id:
+            pending_snapshot = snapshots.begin_record(
+                thread_id, message_id, name, tool_call["args"]
+            )
+
     tool = tools_by_name.get(name)
     if tool is None:
         observation = f"error: unknown tool: {name}"
@@ -128,6 +193,7 @@ def tool_node(state: dict):
         except Exception as err:
             # 单个工具失败也必须返回 ToolMessage,否则历史会缺少配对结果
             observation = f"error: tool {name} failed: {type(err).__name__}: {err}"
+    snapshots.finish_record(pending_snapshot, observation)
 
     # 工具执行期间用户按了暂停(例如 bash 进程组已被中止):结果作废,在这里 interrupt,
     # 恢复时会重新执行同一个 tool_call,而不是把它当成已取消的工具结果。
@@ -167,6 +233,20 @@ def verify_node(state: dict):
         result["silent"] = True
 
     update: dict = {"verify": result}
+    notes: list[SystemMessage] = []
+    quality_note = ""
+    if (
+        not evolution_mode()
+        and not review_mode()
+        and result.get("status") not in ("rolled_back", "blocked")
+    ):
+        batch_names = _batch_tool_names(state)
+        if (batch_names & {"write", "edit"}) and "verify" not in batch_names:
+            gate = quality_gate.run_quality_gate(
+                workspace(), source="auto", auto_only=True
+            )
+            if not gate.get("skipped") and not gate.get("ok"):
+                quality_note = str(gate.get("summary") or "[verify] failed")
     if result.get("status") == "rolled_back":
         lessons.record_failure(result)
     # evolution failure ends the turn; user decides next step.
@@ -176,10 +256,14 @@ def verify_node(state: dict):
     if evolution_mode() and result.get("status") in ("rolled_back", "blocked"):
         update["messages"] = [AIMessage(content=_evolution_failure_text(result))]
         return update
+    if quality_note:
+        notes.append(SystemMessage(content=f"[quality-gate] FAILED\n{quality_note}"))
     note = verify.feedback(result)
     if note and not result.get("silent"):
         # SystemMessage:模型能看到验证结论,前端历史还原不会把它当成助手发言
-        update["messages"] = [SystemMessage(content=note)]
+        notes.append(SystemMessage(content=note))
+    if notes:
+        update["messages"] = notes
     return update
 
 

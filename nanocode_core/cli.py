@@ -1,7 +1,7 @@
 """命令行交互入口:python -m nanocode_core.cli(或根目录 nanocode.py / agent.py)。
 
-支持 /q 退出、/c 清空会话、/resume 从检查点继续、/compact [重点] 主动压缩;
-需要人工审批时在终端里询问。
+支持 /q 退出、/c 清空会话、/resume 从检查点继续、/compact [重点] 主动压缩、
+/review [重点] 只读审查当前 git diff;需要人工审批时在终端里询问。
 """
 
 import uuid
@@ -11,9 +11,12 @@ from langchain.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 
-from nanocode_core.agent import RECURSION_LIMIT, agent
-from nanocode_core.agent import verify
-from nanocode_core.common.runtime import workspace
+from nanocode_core.agent import RECURSION_LIMIT, agent, review, verify
+from nanocode_core.common.runtime import (
+    reset_review_mode,
+    set_review_mode,
+    workspace,
+)
 from nanocode_core.settings import MODEL
 
 
@@ -139,17 +142,24 @@ def main() -> None:
                 continue
             result = run_once(None, config)
         else:
-            # 新一轮:记录 git 基点与初始 dirty 状态,供 verify 回滚/干净度检查
+            # 新一轮:记录 git 基点与初始 dirty 状态,供 verify 回滚/干净度检查;
+            # /review 进入只读 Review 模式(仅暴露只读工具,不修改文件)
             cwd = workspace()
-            result = run_once(
-                {
-                    "messages": [HumanMessage(content=user_input)],
-                    "base_commit": verify.git_head(cwd),
-                    "base_status": verify.git_status(cwd),
-                    "verify": None,
-                },
-                config,
-            )
+            is_review, _ = review.parse_review_command(user_input)
+            token = set_review_mode(True) if is_review else None
+            try:
+                result = run_once(
+                    {
+                        "messages": [HumanMessage(content=user_input)],
+                        "base_commit": verify.git_head(cwd),
+                        "base_status": verify.git_status(cwd),
+                        "verify": None,
+                    },
+                    config,
+                )
+            finally:
+                if token is not None:
+                    reset_review_mode(token)
         if result is None:
             continue
         messages = result.get("messages") or []

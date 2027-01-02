@@ -1,14 +1,18 @@
 """会话接口:列表、详情(还原历史 turns)、删除,以及会话级设置(工作区、思考强度、审批开关)。"""
 
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter
 
 from nanocode_core import jobs, storage
-from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, get_session
+from nanocode_core.agent import snapshots
+from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, config_for, get_session
 from nanocode_core.api.schemas import (
     ApprovalModeRequest,
+    ForkRequest,
     ReasoningEffortRequest,
+    RollbackRequest,
     WorkspaceRequest,
 )
 from nanocode_core.api.snapshot import (
@@ -19,6 +23,7 @@ from nanocode_core.api.snapshot import (
     pending_approval,
     snapshot_compaction,
     snapshot_summary,
+    state_values,
 )
 from nanocode_core.api.stream import workspace_or_default
 from nanocode_core.common.runtime import resolve_workspace
@@ -43,6 +48,13 @@ def session_detail(session_id: str):
     running = meta["status"] == storage.STATUS_RUNNING
     can_resume = not running and has_pending_work(session_id)
     approval = pending_approval(session_id)
+    turns = messages_to_turns(
+        load_messages(session_id),
+        mark_running=running,
+        mark_paused=can_resume and not running,
+        awaiting_id=(approval or {}).get("id", ""),
+    )
+    snapshots.attach_to_turns(turns, session_id)
     return {
         **meta,
         "can_resume": can_resume,
@@ -50,12 +62,7 @@ def session_detail(session_id: str):
         # 实际工作区:库里存的为空时回落到默认工作区
         "workspace": workspace_or_default(str(meta.get("workspace") or "")),
         "pending_approval": approval,
-        "turns": messages_to_turns(
-            load_messages(session_id),
-            mark_running=running,
-            mark_paused=can_resume and not running,
-            awaiting_id=(approval or {}).get("id", ""),
-        ),
+        "turns": turns,
         "context": load_context(session_id),
         "summary": str(snapshot_summary(session_id)),
         "compaction": snapshot_compaction(session_id),
@@ -68,6 +75,106 @@ def delete_session(session_id: str):
     existed = delete_session_safely(session_id)
     stop_session_jobs(session_id)
     return {"ok": True, "existed": existed}
+
+
+# ---------------------------------------------------------------- 回滚 / 分支
+@router.get("/api/sessions/{session_id}/rollback")
+def rollback_preview(session_id: str, message_id: str = ""):
+    """预览某条助手消息修改过的文件、冲突状态(不修改任何文件)。"""
+    if storage.get_session(session_id) is None:
+        return {"ok": False, "error": "会话不存在"}
+    if not message_id.strip():
+        return {"ok": False, "error": "缺少 message_id"}
+    return snapshots.preview(session_id, message_id.strip())
+
+
+@router.post("/api/sessions/{session_id}/rollback")
+def rollback_turn(session_id: str, req: RollbackRequest):
+    """回滚某条助手消息修改过的文件(冲突默认跳过,force=True 强制覆盖;写审计日志)。"""
+    meta = storage.get_session(session_id)
+    if meta is None:
+        return {"ok": False, "error": "会话不存在"}
+    if meta.get("status") == storage.STATUS_RUNNING:
+        return {"ok": False, "error": "会话正在运行，请先停止后再回滚"}
+    if has_pending_work(session_id):
+        return {"ok": False, "error": "会话有未完成的挂起任务，请先处理后再回滚"}
+    message_id = req.message_id.strip()
+    result = snapshots.rollback(session_id, message_id, force=bool(req.force))
+    if "restored" in result:
+        lines = [f"[rollback] 用户回滚了消息 {message_id} 的修改: {result.get('message')}"]
+        if result.get("restored"):
+            lines.append("restored: " + ", ".join(result["restored"]))
+        if result.get("skipped"):
+            lines.append(
+                "skipped: "
+                + ", ".join(f"{item['path']} ({item['reason']})" for item in result["skipped"])
+            )
+        if result.get("failed"):
+            lines.append(
+                "failed: "
+                + ", ".join(f"{item['path']} ({item['reason']})" for item in result["failed"])
+            )
+        result["notified_model"] = snapshots.notify_model(session_id, "\n".join(lines))
+    return result
+
+
+@router.post("/api/sessions/{session_id}/fork")
+def fork_session(session_id: str, req: ForkRequest):
+    """从某条消息 fork 新会话:只复制前缀消息生成一份新 checkpoint,原会话不受影响。"""
+    parent = storage.get_session(session_id)
+    if parent is None:
+        return {"ok": False, "error": "会话不存在"}
+    if parent.get("status") == storage.STATUS_RUNNING:
+        return {"ok": False, "error": "会话正在运行，请先停止后再分支"}
+    if has_pending_work(session_id):
+        return {"ok": False, "error": "会话有未完成的挂起任务，请先处理后再分支"}
+    messages = load_messages(session_id)
+    if not messages:
+        return {"ok": False, "error": "会话没有可分支的消息"}
+    message_id = req.message_id.strip()
+    if message_id:
+        cut = next(
+            (i for i, msg in enumerate(messages) if str(getattr(msg, "id", None) or "") == message_id),
+            -1,
+        )
+        if cut < 0:
+            return {"ok": False, "error": "找不到指定消息"}
+        prefix = messages[: cut + 1]
+    else:
+        prefix = messages
+        message_id = str(getattr(prefix[-1], "id", None) or "")
+
+    from nanocode_core.agent import agent as agent_graph
+
+    values = state_values(session_id)
+    new_id = str(uuid.uuid4())
+    try:
+        agent_graph.update_state(
+            config_for(new_id),
+            {
+                "messages": prefix,
+                "llm_calls": 0,
+                "verify": None,
+                "summary": str(values.get("summary") or ""),
+                "compaction": None,
+                "compact_request": None,
+            },
+            as_node="llm_call",
+        )
+    except Exception as err:
+        try:
+            storage.checkpointer.delete_thread(new_id)
+        except Exception:
+            pass
+        return {"ok": False, "error": f"创建分支状态失败: {type(err).__name__}: {err}"}
+    meta = storage.create_fork_session(new_id, parent, message_id)
+    return {
+        "ok": True,
+        "session_id": new_id,
+        "title": meta.get("title", ""),
+        "parent_session_id": session_id,
+        "fork_from_message_id": message_id,
+    }
 
 
 # ---------------------------------------------------------------- 会话级设置

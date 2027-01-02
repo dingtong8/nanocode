@@ -142,6 +142,9 @@ export default function App() {
           onScroll={shell.onChatScroll}
           onResume={() => void control.resume()}
           compactMode={compactMode}
+          onFork={(messageId) => void sessions.forkFrom(messageId)}
+          onRollback={(messageId) => void control.rollback(messageId)}
+          actionsDisabled={store.streaming || store.remoteRunning}
         />
 
         <Composer

@@ -12,14 +12,15 @@ nanocode_core/
 ├─ settings.py       全局常量(模型名、上限与阈值、审批工具、固定文案)
 ├─ config.py         API Key 配置(项目根目录 data/config.json)
 ├─ launch.py         Web 启动器(随机空闲端口 + 自动开浏览器)/ chat 分发
-├─ cli.py            终端交互(REPL:对话、/c、/resume、/compact)
-├─ common/           runtime.py(按线程隔离的停止/审批/思考强度/工作区)、text.py(截断、content、token 估算)
-├─ storage/          db.py(连接/表结构/checkpoint 清理)、sessions.py(会话表读写)
+├─ cli.py            终端交互(REPL:对话、/c、/resume、/compact、/review)
+├─ common/           runtime.py(按线程隔离的停止/审批/思考强度/工作区/事件 sink/Review/子代理深度)、text.py
+├─ storage/          db.py(连接/表结构/checkpoint 清理/快照与回滚审计表)、sessions.py(会话表读写 + fork 记录)
 ├─ jobs/             job.py(Job 模型/端口探测/进程树终止)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/            graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
-│                    history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
-│                    skills.py(技能发现/解析/加载)、acceptance.py(web_smoke/ui_smoke 验收)、
-│                    verify.py(自进化验证/回滚)、tools/{files,shell,todo,web,background,skills}.py
+│                    history.py、usage.py、compact.py、skills.py、acceptance.py(web_smoke/ui_smoke)、
+│                    quality_gate.py(verify.toml 质量门禁)、review.py(只读 /review)、snapshots.py(按轮快照回滚)、
+│                    mcp.py(stdio MCP 客户端 + 动态工具)、verify.py(自进化验证/回滚)、
+│                    tools/{files,shell,todo,web,background,skills,git,quality,subagent}.py
 └─ api/              app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(快照 + turns)、
                      stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
                      routes_{chat,sessions,config,jobs,code}.py
@@ -47,7 +48,9 @@ nanocode_core/api/ (FastAPI)
    │  agent.agent.stream(stream_mode=["messages","updates"])
    ▼
 nanocode_core/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node，可选 compact_node)
-   本地工具: bash / read / write / edit / grep / glob / todo / load_skill
+   本地工具: bash / read / write / edit / grep / glob / git_diff / todo / load_skill
+   工程工具: verify(质量门禁) / subagent(隔离子代理)
+   动态工具: mcp__<server>__<tool> (.nanocode/mcp.json,仅 stdio)
    联网工具: web_search / web_fetch (DeepSeek 工具 API)
    后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
 
@@ -273,12 +276,12 @@ cd frontend; npm run dev
 控制论式自修改的边界定义在受保护的 `nanocode_core/safety.py`:
 
 - **可进化层 `EVOLVABLE_PATHS`**:`nanocode.py`、`web_server.py`、`nanocode_core/agent/tools/`、`nanocode_core/agent/llm.py`、`frontend/src/`。Agent 通过这些路径改策略/工具/提示词/前端。
-- **受保护层 `PROTECTED_PATHS`**:`safety.py`、`agent/verify.py`、`agent/lessons.py`、`agent/graph.py`、`settings.py`、`common/`、`storage/`、`api/`、`jobs/`、`evals/`、`data/`、`pyproject.toml`、`uv.lock`、`.git/` 等。`write/edit` 写入前会检查(与人工审批开关无关),verify 也会拒绝任何命中受保护层或不在可进化层的改动。
+- **受保护层 `PROTECTED_PATHS`**:`safety.py`、`agent/verify.py`、`agent/acceptance.py`、`agent/quality_gate.py`、`agent/snapshots.py`、`agent/mcp.py`、`agent/review.py`、`agent/lessons.py`、`agent/graph.py`、`settings.py`、`common/`、`storage/`、`api/`、`jobs/`、`evals/`、`data/`、`pyproject.toml`、`uv.lock`、`.git/` 等。`write/edit` 写入前会检查(与人工审批开关无关),verify 也会拒绝任何命中受保护层或不在可进化层的改动。
 - **注意**:`nanocode_core/agent/tools/` 整目录属于可进化层,`files.py`/`shell.py`/`background.py` 中对 `safety.check_write_path` / `safety.check_bash_command` 的调用点不是遗漏——安全性由受保护的 `evals/` 行为级安全用例(如 `write_protected_*`、`bash_sandbox`)兜底,删掉调用点会让 eval 失败并回滚。
 
 验证链(`nanocode_core/agent/verify.py`,受保护):工具执行完后若项目根工作区有改动 → 路径白名单检查 → `compileall` → `evals/runner.py`(通过率 >= `evals/baseline.json` 基线)→ 改动涉及 `frontend/` 时 `npm run build` → 全部通过才 `git commit -m "evolve: ..."`,任一失败 `git reset --hard <本轮开始前的 HEAD>`。工作区开始时就不 clean 时:自进化模式严格 blocked,日常模式跳过自动提交并提示;未跟踪且不在白名单、也未被 `.gitignore` 忽略的文件会直接 blocked。
 
-失败回滚后会把原因追加到 `data/lessons.md`(受保护、已 gitignore,只保留最近 100 条),之后构造 system prompt 时由受保护的 `agent/lessons.py:build_lessons_prompt()` 取最近 10 条(≤4000 字符)注入;`llm.py` 只负责调用拼接。
+失败回滚后会把原因追加到 `data/lessons.md`(受保护、已 gitignore,只保留最近 100 条),之后构造 system prompt 时由受保护的 `agent/lessons.py:build_lessons_prompt()` 只读取最近 10 条,以独立 `## Project Lessons` 小节注入(整个区块 ≤4 KiB,超限截断并附 `[lessons truncated]`;文件不存在/为空时不注入、不留空标题);`llm.py` 只负责调用拼接。普通编码任务同样自动注入,不新增写路径。
 
 安全细节:路径检查先规范化(消解 `.` / `..` / 反斜杠 / 越界)且 `PROTECTED_PATHS` 黑名单优先于 `EVOLVABLE_PATHS`(两组配置互斥,有回归测试);自进化模式的 bash 白名单命令用 `shlex.split` 参数列表 + `shell=False` 执行,不走 shell 解释;流式 `tool_end` 事件对工具结果再做一次上限截断(带截断标记);checkpoint 清理除保留最近 N 个外,始终保留带 `__interrupt__` 的审批/暂停挂起点,保证恢复可用。
 
@@ -383,6 +386,42 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 - **输入框 AI 补全(ghost text)**:输入停顿 ≥ 400ms 才请求,新输入/卸载用 `AbortController` 取消上一个请求,3s 超时静默失败;ghost 以覆盖层渲染在文本末尾,不改 textarea 值/高度,`Tab`/右键接受、`Esc` 或继续输入取消;请求用独立轻量提示,不进聊天历史/Agent loop。可在左侧「配置」popover 关闭「输入框 AI 补全」(关闭后不发任何请求,默认开启)。
   - 后端接口:`POST /api/completion`(`{input, context}` → `{completion}`),复用当前生效的 DeepSeek 配置,输入截断到 2 KiB、总超时 5s,任何异常/超时都返回空补全。
 
+## 工程化能力（7 项）
+
+1. **质量门禁（verify 工具 / 自动后置检查）**
+   - 配置：工作区根目录 `verify.toml`（顶层）或 `pyproject.toml` 的 `[tool.nanocode.verify]`：
+     ```toml
+     enabled = true      # false 时完全关闭(自动与手动 verify 都跳过)
+     auto = true         # 写入/编辑后是否自动跑门禁
+     timeout = 120       # 单条命令超时(秒,1–600)
+     commands = ["pytest -q", { cmd = "npm run build", cwd = "frontend" }]
+     ```
+   - 未配置 `commands` 时自动发现：存在 `pyproject.toml` 且当前环境已安装时运行 `pytest` / `ruff`；存在 `frontend/package.json` 时运行其 `build` / `test` 脚本；命令不存在自动跳过。
+   - 单条命令超时(默认 120s)、输出上限 32 KiB 截断；失败生成结构化摘要（命令、退出码、关键错误行、输出片段），通过 `verify_result` 事件推给前端（消息流中的「质量门禁」可折叠卡片），并作为 SystemMessage 回传模型继续修复。
+   - 普通模式：模型调用 `verify` 工具可随时运行；`verify_node` 在本批工具含 `write`/`edit` 时自动后置检查（`auto = false` 可关闭）。自进化模式：跳过自定义命令，继续由受保护的 `verify.py` 跑 compileall/evals/build，避免重复与绕过。
+2. **子代理 `subagent`**
+   - `subagent(task, mode="readonly"|"readwrite", max_steps=8, timeout=60)`：在隔离消息历史里运行有界循环，复用现有模型/工具，不污染主会话。
+   - `readonly` 只能 `read/grep/glob/load_skill`；`readwrite` 的 `write/edit` 只生成 proposed patch（diff 摘要），**不落盘**，由主 Agent 决定是否应用（继续走主 Agent 审批与 `safety.py` 边界）；禁止递归（最大深度 1）；超时/异常/无 API Key 返回可读错误。
+   - 事件 `subagent_start` / `subagent_end`，前端在消息流中以「子代理」折叠卡片展示摘要、产物与耗时。
+3. **检查点快照 / 一键回滚**
+   - `graph.tool_node` 在每次 `write`/`edit` 前后把相对路径、前后内容写入现有 SQLite 的 `file_snapshots` 表（按 `session_id + 助手消息 id` 归属，不依赖 git）；`rollback_log` 记录审计。
+   - 前端助手消息操作区显示「回滚此轮修改（N）」：先 `GET /api/sessions/{id}/rollback?message_id=` 预览受影响文件；后续被修改的文件标为 `conflict`，默认跳过冲突文件只回滚仍匹配的部分，二次确认后可强制覆盖或仅回滚无冲突项；取消不改任何文件；绝不执行 `git reset --hard`。
+   - `POST /api/sessions/{id}/rollback`（`{message_id, force}`）执行回滚并把结果作为 SystemMessage 追加到会话 checkpoint（终态，不产生挂起任务）；快照内容保留（标记 undone）便于审计。
+4. **MCP 客户端（仅 stdio）**
+   - 配置固定在项目根 `<项目根>/.nanocode/mcp.json`：`{"mcpServers": {"name": {"command": "...", "args": [...], "env": {}}}}`；不读取用户主目录。
+   - 标准库实现最小 JSON-RPC 2.0（initialize / tools/list / tools/call，按行 JSON），工具命名为 `mcp__<server>__<tool>`，动态注册进现有 `tools/tools_by_name`，模型绑定/分发自动生效；调用复用现有人工审批闸门（`mcp__*` 同样需要审批），自进化模式与 Review/子代理中禁用。
+   - 单个 server 配置错误/启动失败/超时只记 warning 并跳过；工具参数按 `inputSchema` 生成 schema，结果上限 30 KiB，调用超时 30s；配置变化在下一次模型调用前自动重载；进程在重载与 `atexit` 时终止。
+5. **代码审查 / Review 模式**
+   - CLI 使用 `/review [重点]`；Web 端在输入框发送 `/review [重点]`（复用普通消息流，不需要新页面）。
+   - Review 模式将工具集限制为 `read/grep/glob/git_diff/load_skill`（系统提示词明确只读要求，`llm.active_tools()` 与 `graph.tool_node` 双重拦截写/执行工具）；`git_diff` 为只读工具。
+   - 无 git 或无未提交改动时 `llm_call` 直接返回清晰提示，不调用模型、不报错；有 diff 时按文件/行号输出 `blocker/warning/nit` 结构化意见（普通 Markdown 渲染）。
+6. **跨会话项目级 Lessons（只读注入）**
+   - 见上文自进化章节：`data/lessons.md` 自动注入 `## Project Lessons`（≤4 KiB，超限截断提示；缺失/为空不注入），与 Skills 段落独立，普通与自进化会话都生效；写入逻辑保持不变。
+7. **会话 Fork / 分支**
+   - `POST /api/sessions/{id}/fork`（`{message_id}`，空串 = 最新）从指定消息复制前缀消息，用 `update_state(..., as_node="llm_call")` 在新 thread 创建**单份**终态 checkpoint（不复制历史 checkpoint），原会话不受影响。
+   - `sessions` 表新增 `parent_session_id` / `fork_from_message_id`，新会话标题追加「 (分支)」并继承审批/思考强度/工作区/自进化设置；新会话可独立继续对话。
+   - 前端每条消息操作区有「从此处分支」按钮，创建成功后刷新会话列表并切换到新会话。
+
 ## 环境变量
 
 | 变量 | 说明 |
@@ -400,7 +439,7 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 ```powershell
 uv sync
 uv run python -m compileall -q nanocode.py web_server.py nanocode_core
-uv run python -m unittest discover -s tests -v   # 后端单元测试(Skills/补全/CodeDock/安全)
+uv run python -m unittest discover -s tests -v   # 后端单元测试(Skills/补全/CodeDock/安全/7 项工程能力)
 uv run python -m nanocode_core.agent.acceptance --with-ui --json   # 交付验收:Web 冒烟 + UI 冒烟
 cd frontend; npm run build    # 前端类型检查 + 构建
 ```

@@ -6,7 +6,7 @@ import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
-import type { ToolPart, Turn } from "../types";
+import type { SubagentPart, ToolPart, Turn, VerifyPart } from "../types";
 import { highlightForPath } from "../utils/highlight";
 
 type Props = {
@@ -21,6 +21,10 @@ type Props = {
   onResume: () => void;
   /** 精简模式:把工具调用折叠成一组(详细模式逐个展示) */
   compactMode: boolean;
+  /** 从某条消息 fork / 回滚该轮文件修改 */
+  onFork: (messageId: string) => void;
+  onRollback: (messageId: string) => void;
+  actionsDisabled: boolean;
 };
 
 export function ChatArea(props: Props) {
@@ -41,6 +45,14 @@ export function ChatArea(props: Props) {
               turn={turn}
               liveTurn={streaming && i === turns.length - 1}
               compactMode={compactMode}
+            />
+          )}
+          {turn.id && (
+            <TurnActions
+              turn={turn}
+              disabled={props.actionsDisabled}
+              onFork={props.onFork}
+              onRollback={props.onRollback}
             />
           )}
         </div>
@@ -111,6 +123,10 @@ function AssistantTurn(props: { turn: Turn; liveTurn: boolean; compactMode: bool
           </div>,
         );
       }
+    } else if (part.kind === "verify") {
+      items.push(<VerifyCard key={`verify-${j}`} part={part} />);
+    } else if (part.kind === "subagent") {
+      items.push(<SubagentCard key={`subagent-${part.id || j}`} part={part} />);
     }
     // 图片只出现在用户回合里
   });
@@ -194,11 +210,92 @@ const TOOL_ICONS: Record<string, string> = {
   edit: "✂️",
   grep: "🔍",
   glob: "🗂",
+  git_diff: "🧾",
+  verify: "🧪",
+  subagent: "🧭",
   todo: "✅",
   web_search: "🌐",
   web_fetch: "📥",
   load_skill: "🧩",
 };
+
+/** 消息操作区:从此处分支 / 回滚此轮修改 */
+function TurnActions(props: {
+  turn: Turn;
+  disabled: boolean;
+  onFork: (messageId: string) => void;
+  onRollback: (messageId: string) => void;
+}) {
+  const id = props.turn.id || "";
+  const files = props.turn.rollback_files || [];
+  return (
+    <div className="turn-actions">
+      <button
+        className="turn-action"
+        onClick={() => props.onFork(id)}
+        disabled={props.disabled}
+        title="从这条消息创建新会话分支（原会话不受影响）"
+      >
+        从此处分支
+      </button>
+      {props.turn.role === "assistant" && files.length > 0 && (
+        <button
+          className="turn-action rollback"
+          onClick={() => props.onRollback(id)}
+          disabled={props.disabled}
+          title={`回滚此轮修改的文件: ${files.join(", ")}`}
+        >
+          回滚此轮修改（{files.length}）
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 质量门禁结果徽章 + 可折叠详情(verify 工具或写入后自动检查) */
+function VerifyCard({ part }: { part: VerifyPart }) {
+  const state = part.skipped ? "已跳过" : part.ok ? "通过" : "未通过";
+  return (
+    <details
+      className={`verify-card ${part.ok ? "ok" : "fail"}`}
+      open={!part.ok && !part.skipped}
+    >
+      <summary>
+        <span className="verify-badge">{`质量门禁 · ${state}`}</span>
+        <span className="verify-source">
+          {part.source === "auto" ? "写入后自动检查" : "verify 工具"}
+        </span>
+      </summary>
+      <pre className="verify-summary">{part.summary || "(empty)"}</pre>
+    </details>
+  );
+}
+
+/** 子代理过程:折叠展示任务、摘要、产物与错误 */
+function SubagentCard({ part }: { part: SubagentPart }) {
+  const state = part.running ? "运行中…" : part.ok ? "完成" : "失败";
+  return (
+    <details className="subagent-card">
+      <summary>
+        <span className={`subagent-badge ${part.running ? "running" : part.ok ? "ok" : "fail"}`}>
+          {`子代理 · ${state}`}
+        </span>
+        <span className="subagent-mode">{part.mode}</span>
+        <span className="subagent-task">{part.task}</span>
+      </summary>
+      <div className="subagent-body">
+        {part.error && <div className="subagent-error">{part.error}</div>}
+        {part.summary && <pre className="subagent-summary">{part.summary}</pre>}
+        {!!part.artifacts?.length && (
+          <div className="subagent-artifacts">相关文件: {part.artifacts.join(", ")}</div>
+        )}
+        {part.elapsed !== undefined && (
+          <div className="subagent-meta">耗时 {part.elapsed}s</div>
+        )}
+      </div>
+    </details>
+  );
+}
 
 /** 文件类工具结果按参数里的文件扩展名高亮(复用共享的 highlight.js 工具) */
 function highlightToolResult(

@@ -18,6 +18,7 @@ from nanocode_core.storage.db import (
     prune_checkpoints,
 )
 from nanocode_core.storage.sessions import (
+    create_fork_session,
     delete_session,
     get_session,
     list_sessions,
@@ -35,6 +36,7 @@ __all__ = [
     "STATUS_RUNNING",
     "STATUS_STOPPED",
     "checkpointer",
+    "create_fork_session",
     "delete_session",
     "get_session",
     "has_thread",

@@ -4,6 +4,7 @@ import { useState } from "react";
 import {
   deleteSession,
   fetchSession,
+  forkSession,
   saveWorkspace,
   setApprovalMode,
   setEvolutionMode,
@@ -169,6 +170,24 @@ export function useSessions(
     }
   };
 
+  /** 从某条消息分支创建新会话并切换过去;原会话保持不变 */
+  const forkFrom = async (messageId: string) => {
+    const id = store.sessionIdRef.current;
+    if (!id || !messageId || store.streaming || store.remoteRunning) return;
+    try {
+      const res = await forkSession(id, messageId);
+      if (!res.ok || !res.session_id) {
+        store.setBanner(`分支失败: ${res.error || "未知错误"}`);
+        return;
+      }
+      await store.refreshSessions();
+      await openSession(res.session_id);
+      store.setBanner(`已从此处分支到新会话：${res.title || res.session_id}`);
+    } catch (err) {
+      store.setBanner(`分支失败: ${(err as Error).message}`);
+    }
+  };
+
   return {
     newSession,
     openSession,
@@ -179,5 +198,6 @@ export function useSessions(
     toggleApproval,
     toggleEvolution,
     changeReasoning,
+    forkFrom,
   };
 }

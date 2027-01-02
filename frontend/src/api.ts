@@ -31,6 +31,32 @@ export type AgentEvent =
   | { type: "approval_request"; id: string; name: string; args: Record<string, unknown> }
   /** 自进化验证结果:committed=已验证并提交,rolled_back=验证失败已回滚 */
   | { type: "notice"; status?: string; level?: string; content: string }
+  /** 质量门禁结果(verify 工具或写入后自动检查) */
+  | {
+      type: "verify_result";
+      source?: string;
+      ok: boolean;
+      skipped?: boolean;
+      summary: string;
+      commands?: {
+        command?: string;
+        ok?: boolean;
+        status?: string;
+        exit_code?: number | null;
+        key_lines?: string[];
+      }[];
+    }
+  | { type: "subagent_start"; id: string; task: string; mode: string }
+  | {
+      type: "subagent_end";
+      id: string;
+      ok: boolean;
+      mode?: string;
+      summary?: string;
+      elapsed?: number;
+      artifacts?: string[];
+      error?: string;
+    }
   | { type: "stopped"; resumable?: boolean }
   | { type: "error"; content: string }
   | { type: "done" };
@@ -347,6 +373,73 @@ export async function restartJob(
 
 export async function removeJob(jobId: string): Promise<void> {
   await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+}
+
+// ------------------------------------------------------------------ 回滚 / Fork
+
+export type RollbackFilePreview = {
+  path: string;
+  status: "clean" | "conflict" | "skipped" | "already_restored" | "error";
+  reason: string;
+};
+
+export type RollbackPreview = {
+  ok: boolean;
+  error?: string;
+  message_id?: string;
+  files?: RollbackFilePreview[];
+  conflicts?: string[];
+  has_conflicts?: boolean;
+  restorable?: string[];
+};
+
+export type RollbackResult = {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  restored?: string[];
+  skipped?: { path: string; reason: string }[];
+  failed?: { path: string; reason: string }[];
+  conflicts?: string[];
+  notified_model?: boolean;
+};
+
+/** 预览某条助手消息修改过的文件与冲突状态(不修改文件) */
+export async function previewRollback(
+  sessionId: string,
+  messageId: string,
+): Promise<RollbackPreview> {
+  const query = `?message_id=${encodeURIComponent(messageId)}`;
+  return getJson<RollbackPreview>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/rollback${query}`,
+  );
+}
+
+/** 回滚某条助手消息修改过的文件;force=true 才覆盖后续被修改的冲突文件 */
+export async function rollbackSession(
+  sessionId: string,
+  messageId: string,
+  force: boolean,
+): Promise<RollbackResult> {
+  return postJson<RollbackResult>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/rollback`,
+    { message_id: messageId, force },
+  );
+}
+
+/** 从某条消息 fork 新会话 */
+export async function forkSession(
+  sessionId: string,
+  messageId: string,
+): Promise<{
+  ok: boolean;
+  session_id?: string;
+  title?: string;
+  error?: string;
+}> {
+  return postJson(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+    message_id: messageId,
+  });
 }
 
 /** 读取 job 最近的输出(抽屉里展开日志时轮询) */

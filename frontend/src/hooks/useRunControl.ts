@@ -1,6 +1,14 @@
 /** 对已经开始的运行做控制:人工审批的批准/拒绝、继续、停止、主动压缩上下文。 */
 
-import { approveStream, compactStream, fetchSession, resumeStream, stopRun } from "../api";
+import {
+  approveStream,
+  compactStream,
+  fetchSession,
+  previewRollback,
+  resumeStream,
+  rollbackSession,
+  stopRun,
+} from "../api";
 import type { AgentEvent } from "../api";
 import { DEFAULT_CONTEXT } from "../constants";
 import { createEventHandler } from "./useChatRun";
@@ -9,7 +17,7 @@ import type { Part } from "../types";
 import { resumePausedTurns } from "../utils/turns";
 
 export type RunControl = {
-  /** 批准或拒绝待审批的工具调用(bash / write / edit) */
+  /** 批准或拒绝待审批的工具调用(bash / write / edit / MCP) */
   decide: (approved: boolean) => Promise<void>;
   /** 从 checkpoint 恢复被停止的运行 */
   resume: () => Promise<void>;
@@ -17,6 +25,8 @@ export type RunControl = {
   stop: () => Promise<void>;
   /** 主动压缩上下文(可填压缩重点,留空则整体压缩) */
   compact: () => Promise<void>;
+  /** 回滚某条助手消息修改过的文件(冲突时二次确认强制回滚) */
+  rollback: (messageId: string) => Promise<void>;
 };
 
 export function useRunControl(store: ChatStore, scrollToBottom: () => void): RunControl {
@@ -172,7 +182,58 @@ export function useRunControl(store: ChatStore, scrollToBottom: () => void): Run
     }
   };
 
-  return { decide, resume, stop, compact };
+  /** 回滚此轮修改:先预览受影响文件,冲突文件需确认强制/跳过,取消不改任何文件 */
+  const rollback = async (messageId: string) => {
+    const id = store.sessionIdRef.current;
+    if (!id || !messageId || store.streaming || store.remoteRunning) return;
+    let preview;
+    try {
+      preview = await previewRollback(id, messageId);
+    } catch (err) {
+      store.setBanner(`获取回滚信息失败: ${(err as Error).message}`);
+      return;
+    }
+    if (preview.error || !preview.files || preview.files.length === 0) {
+      store.setBanner(preview.error || "没有可回滚的文件记录");
+      return;
+    }
+    const list = preview.files
+      .map((file) => {
+        const note =
+          file.status === "conflict"
+            ? "（后续已修改，冲突）"
+            : file.status === "skipped"
+              ? `（不支持快照: ${file.reason}）`
+              : "";
+        return `- ${file.path}${note}`;
+      })
+      .join("\n");
+    if (!window.confirm(`确定回滚此轮修改？\n${list}`)) return;
+    let force = false;
+    if (preview.has_conflicts) {
+      const conflicts = (preview.conflicts || []).join("\n");
+      force = window.confirm(
+        `以下文件在该轮之后又被修改（冲突）：\n${conflicts}\n\n` +
+          "确定 = 强制回滚冲突文件；取消 = 不强制（可改为仅回滚其余文件）",
+      );
+      if (!force && !window.confirm("跳过冲突文件，仅回滚无冲突文件？")) return;
+    }
+    try {
+      const result = await rollbackSession(id, messageId, force);
+      if (result.error) {
+        store.setBanner(result.error);
+        return;
+      }
+      const suffix = result.notified_model ? "；结果已作为系统消息通知模型" : "";
+      store.setBanner(`${result.message || "回滚完成"}${suffix}`);
+      await store.syncActiveSession(id);
+      void store.refreshSessions();
+    } catch (err) {
+      store.setBanner(`回滚失败: ${(err as Error).message}`);
+    }
+  };
+
+  return { decide, resume, stop, compact, rollback };
 }
 
 /** 压缩流里的事件(只关心上下文占用与压缩结果) */

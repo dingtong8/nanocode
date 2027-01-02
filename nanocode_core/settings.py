@@ -2,7 +2,7 @@
 
 import os
 
-from nanocode_core.config import DATA_DIR
+from nanocode_core.config import DATA_DIR, PROJECT_ROOT
 
 MODEL = (os.environ.get("MODEL") or "deepseek-flash").strip() or "deepseek-flash"
 
@@ -63,6 +63,35 @@ COMPLETION_OUTPUT_MAX_CHARS = 200  # 返回补全文本上限
 COMPLETION_MAX_TOKENS = 128  # 补全模型最大输出
 COMPLETION_TIMEOUT = 5  # 后端等待模型超时(秒);前端另有 3s AbortController 超时
 
+# 质量门禁(verify 工具 / 写入后自动后置检查)
+VERIFY_CMD_TIMEOUT = 120  # 单条命令超时(秒;配置可覆盖,上限 600)
+VERIFY_OUTPUT_MAX_BYTES = 32 * 1024  # 单条命令输出上限(超出截断并提示)
+VERIFY_SUMMARY_MAX_CHARS = 4000  # 回传模型/事件的摘要总长度上限
+VERIFY_OUTPUT_PREVIEW_CHARS = 1200  # 摘要里展示的输出片段长度
+VERIFY_KEY_LINES = 8  # 摘要里保留的关键错误行数
+VERIFY_CANCEL_POLL = 0.2  # 等待子进程时轮询取消信号的间隔(秒)
+
+# 子代理(隔离上下文,只回传摘要/变更提案)
+SUBAGENT_DEFAULT_STEPS = 8
+SUBAGENT_MAX_STEPS = 20
+SUBAGENT_DEFAULT_TIMEOUT = 60.0  # 秒
+SUBAGENT_MAX_TIMEOUT = 300.0
+SUBAGENT_RESULT_MAX_CHARS = 8000  # 返回给主 Agent 的结果上限
+SUBAGENT_TOOL_RESULT_MAX_CHARS = 6000  # 子代理内部单次工具结果上限
+
+# MCP 客户端(仅 stdio;配置文件固定在项目根目录内,不读取用户主目录)
+MCP_CONFIG_PATH = os.path.join(PROJECT_ROOT, ".nanocode", "mcp.json")
+MCP_INIT_TIMEOUT = 8.0  # initialize / tools/list 超时(秒)
+MCP_CALL_TIMEOUT = 30.0  # tools/call 超时(秒)
+MCP_RESULT_MAX_CHARS = 30_000  # 工具结果上限
+MCP_MAX_TOOLS_PER_SERVER = 64  # 单个 server 最多注册工具数
+
+# 检查点快照/回滚
+SNAPSHOT_MAX_FILE_BYTES = 1024 * 1024  # 单文件快照最大字节数(超出记 skipped)
+
+# Review 模式只读工具白名单
+REVIEW_ALLOWED_TOOLS = frozenset({"read", "grep", "glob", "git_diff", "load_skill"})
+
 # 联网工具(DeepSeek 工具 API):只读接口,与模型共用同一个 API Key
 WEB_TIMEOUT = 60  # 单次请求超时(秒)
 WEB_RETRIES = 2  # 408/429/5xx 的重试次数
@@ -73,6 +102,9 @@ MAX_LLM_CALLS = 200
 
 # 人工审批:这些工具会改文件或执行命令,可以要求用户批准后才执行(定义在安全内核)
 from nanocode_core.safety import APPROVAL_TOOLS  # noqa: E402  (稳定内核,见 safety.py)
+
+# 自进化仍可调用的工具:verify/门禁工具在自进化模式走内置 verify.py,不重复跑
+MCP_APPROVAL_PREFIX = "mcp__"  # MCP 动态工具名统一前缀;调用时复用现有人工审批闸门
 
 # 工具结果里的固定文案(前后端都按它们判断取消/拒绝/中断)
 CANCELLED_TOOL_RESULT = "error: cancelled by user"

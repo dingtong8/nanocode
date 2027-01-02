@@ -101,3 +101,12 @@ class CodeWriteRequest(BaseModel):
 
 class CodeSymbolsRequest(BaseModel):
     content: str = Field(default="", max_length=4_000_000)
+
+
+class RollbackRequest(BaseModel):
+    message_id: str = Field(min_length=1, max_length=200)
+    force: bool = False  # True 才覆盖在该轮之后又被修改过的冲突文件
+
+
+class ForkRequest(BaseModel):
+    message_id: str = Field(default="", max_length=200)  # 空串 = 从最新消息分支

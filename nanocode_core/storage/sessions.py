@@ -15,7 +15,7 @@ from nanocode_core.storage.db import (
 _lock = threading.Lock()
 _COLUMNS = (
     "session_id, title, created_at, updated_at, status, approval_required, "
-    "reasoning_effort, workspace, evolution"
+    "reasoning_effort, workspace, evolution, parent_session_id, fork_from_message_id"
 )
 
 
@@ -123,6 +123,40 @@ def _session_dict(row: sqlite3.Row) -> dict:
     data["approval_required"] = bool(data.get("approval_required"))
     data["evolution"] = bool(data.get("evolution"))
     return data
+
+
+def create_fork_session(
+    new_session_id: str,
+    parent: dict,
+    fork_from_message_id: str,
+) -> dict:
+    """为 fork 创建新会话记录:复制父会话设置,标题加 (分支) 后缀。"""
+    now = time.time()
+    base_title = str(parent.get("title") or "新会话").strip() or "新会话"
+    title = base_title + " (分支)"
+    if len(title) > TITLE_MAX:
+        title = title[: TITLE_MAX - 1] + "…"
+    with _lock, _conn:
+        _conn.execute(
+            "INSERT INTO sessions "
+            "(session_id, title, created_at, updated_at, status, approval_required, "
+            "reasoning_effort, workspace, evolution, parent_session_id, fork_from_message_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                new_session_id,
+                title,
+                now,
+                now,
+                STATUS_IDLE,
+                int(bool(parent.get("approval_required"))),
+                str(parent.get("reasoning_effort") or "high"),
+                str(parent.get("workspace") or ""),
+                int(bool(parent.get("evolution"))),
+                str(parent.get("session_id") or ""),
+                str(fork_from_message_id or ""),
+            ),
+        )
+    return get_session(new_session_id) or {"session_id": new_session_id, "title": title}
 
 
 def delete_session(session_id: str) -> bool:
