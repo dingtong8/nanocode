@@ -273,29 +273,32 @@ body {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  max-width: 900px;
+  max-width: 1280px;
   margin: 0 auto;
   width: 100%;
 }
 
-/* 顶栏 */
+/* 顶栏:统一 28px 控件高度、8px 圆角、8px 间距,窄屏允许换行不溢出 */
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+  row-gap: 6px;
 }
 
-/* 左侧标题可压缩(min-width: 0 才能让里面的 badge 省略号生效),右侧占用条不换行 */
+/* 左侧标题可压缩(min-width: 0 才能让里面的 badge 省略号生效) */
 .header-title {
   font-weight: 600;
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   white-space: nowrap;
 }
 
@@ -309,6 +312,7 @@ body {
 .brand-logo {
   display: block;
   flex: 0 0 auto;
+  overflow: visible;
   border-radius: 6px;
   box-shadow: 0 1px 2px rgba(22, 41, 122, 0.28);
 }
@@ -330,25 +334,6 @@ body {
   }
 }
 
-.badge {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 2px 10px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.badge .warn {
-  color: var(--red);
-  font-style: normal;
-}
-
 /* 顶栏:未配置 API Key 时的警告按钮(点了展开左侧「配置」面板) */
 .key-missing {
   font-size: 12px;
@@ -356,8 +341,11 @@ body {
   color: var(--red);
   background: #ffebe9;
   border: 1px solid #ffcecb;
-  border-radius: 12px;
-  padding: 2px 10px;
+  border-radius: 8px;
+  height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
   cursor: pointer;
   white-space: nowrap;
   flex: 0 0 auto;
@@ -367,32 +355,123 @@ body {
   filter: brightness(0.97);
 }
 
-/* 上下文占用条(顶栏右侧) */
+/* 顶栏右侧:面板入口 + 上下文 + 开关 + 下拉,统一垂直居中,窄屏可换行 */
+.header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+/* 内联 SVG 图标:固定尺寸、不参与收缩,避免图标被裁切/挤压 */
+.ui-icon {
+  display: block;
+  flex: 0 0 auto;
+}
+
+/* 面板入口组(服务 / 代码面板):带明确 active 状态的按钮组 */
+.header-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.segment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.segment-btn:hover {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.segment-btn.active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+}
+
+.segment-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--border);
+  color: var(--text);
+}
+
+.segment-btn.active .segment-badge {
+  background: var(--accent);
+  color: #fff;
+}
+
+.segment-state {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.segment-btn.active .segment-state {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 上下文占用条:进度条 + 百分比 + tokens 成组对齐,不与按钮重叠 */
 .context-bar {
   position: relative;
   display: flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 6px;
+  gap: 8px;
 }
 
 .context-meter {
   display: flex;
   align-items: center;
   gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
   font-size: 12px;
   color: var(--muted);
   cursor: default;
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .context-track {
   position: relative;
-  width: 110px;
+  width: 96px;
   height: 6px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 999px;
   overflow: visible;
+  flex: 0 0 auto;
 }
 
 .context-fill {
@@ -422,27 +501,37 @@ body {
 .context-label {
   display: inline-flex;
   align-items: baseline;
-  gap: 4px;
+  gap: 6px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.context-percent {
+  color: var(--text);
+  font-weight: 600;
 }
 
 .context-label em {
   font-style: normal;
   color: var(--muted);
-  opacity: 0.75;
   font-size: 11px;
 }
 
 .context-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
   font-size: 12px;
+  line-height: 1;
   color: var(--muted);
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 3px 10px;
+  border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .context-btn:hover:not(:disabled) {
@@ -460,46 +549,65 @@ body {
   border-color: var(--accent);
 }
 
-/* 顶栏右侧:占用条 + 人工审批开关,整组不参与压缩、不换行 */
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 0 auto;
+/* 压缩上下文主操作:比摘要按钮更醒目一级 */
+.context-btn.primary {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
 }
 
-/* 人工审批开关(顶栏):与 .context-btn 一致的胶囊样式 */
-.approval-toggle {
+.context-btn.primary:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+}
+
+/* 顶栏开关组:人工审批 / 自进化 / 详细模式,统一 switch + label 风格 */
+.header-switches {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex: 0 0 auto;
-  white-space: nowrap;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 3px 10px 3px 6px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--muted);
 }
 
-.approval-toggle:disabled {
+.switch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.switch-toggle:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.switch-toggle:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.approval-toggle-track {
+.switch-track {
   position: relative;
-  width: 26px;
+  width: 24px;
   height: 14px;
   border-radius: 10px;
   background: var(--border);
   transition: background 0.15s ease;
-  flex-shrink: 0;
+  flex: 0 0 auto;
 }
 
-.approval-toggle-knob {
+.switch-knob {
   position: absolute;
   top: 2px;
   left: 2px;
@@ -507,49 +615,33 @@ body {
   height: 10px;
   border-radius: 50%;
   background: #fff;
+  box-shadow: 0 1px 2px rgba(31, 35, 40, 0.2);
   transition: transform 0.15s ease;
 }
 
-.approval-toggle-label {
+.switch-label {
   white-space: nowrap;
-  line-height: 1;
 }
 
-.approval-toggle.on .approval-toggle-track {
-  background: var(--amber, #d29922);
-}
-
-.approval-toggle.on .approval-toggle-knob {
-  transform: translateX(12px);
-}
-
-.approval-toggle.on .approval-toggle-label {
-  color: var(--amber, #d29922);
-}
-
-.approval-toggle:hover:not(:disabled) {
+/* 所有开关开启状态统一用主题强调色 */
+.switch-toggle.on {
   border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg));
 }
 
-.approval-toggle:hover:not(:disabled) .approval-toggle-label {
-  color: var(--text);
-}
-
-.approval-toggle.on:hover:not(:disabled) .approval-toggle-label {
-  color: var(--amber, #d29922);
-}
-
-/* 自进化模式开关(与人工审批同款胶囊,开启时用强调色区分) */
-.evolution-toggle.on {
-  border-color: var(--accent);
-}
-.evolution-toggle.on .approval-toggle-track {
+.switch-toggle.on .switch-track {
   background: var(--accent);
 }
-.evolution-toggle.on .approval-toggle-label,
-.evolution-toggle.on:hover:not(:disabled) .approval-toggle-label {
+
+.switch-toggle.on .switch-knob {
+  transform: translateX(10px);
+}
+
+.switch-toggle.on:hover:not(:disabled) {
   color: var(--accent);
 }
+
 .evolution-hint {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
@@ -559,19 +651,20 @@ body {
   font-size: 12px;
 }
 
-/* 思考强度选择(顶栏):与 .context-btn / .approval-toggle 同款胶囊 */
+/* 思考强度下拉:同高同圆角,白底 + 箭头与开关/按钮区分 */
 .effort-select {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 28px;
   flex: 0 0 auto;
   white-space: nowrap;
   font-size: 12px;
   color: var(--muted);
-  background: var(--panel);
+  background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 3px 6px 3px 10px;
+  border-radius: 8px;
+  padding: 0 6px 0 10px;
 }
 
 /* 原生 select 会按最长选项撑宽,还自带一层箭头内边距 —— 去掉原生外观,
@@ -599,6 +692,25 @@ body {
 
 .effort-select:has(select:disabled) {
   opacity: 0.5;
+}
+
+/* 窄屏:隐藏低频品牌/数值文字,避免顶栏溢出 */
+@media (max-width: 1280px) {
+  .brand-name {
+    display: none;
+  }
+  .context-label em {
+    display: none;
+  }
+}
+
+@media (max-width: 1024px) {
+  .context-meter {
+    padding: 0 6px;
+  }
+  .context-track {
+    width: 72px;
+  }
 }
 
 /* 摘要面板:定位在顶栏下方,浮在消息区之上 */
@@ -659,19 +771,35 @@ body {
   word-break: break-word;
 }
 
-/* 消息区 */
+/* 消息区:底部留足 padding,不贴住输入区上边框;细滚动条不遮内容 */
 .chat {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
+  padding: 16px 16px 28px;
   display: flex;
   flex-direction: column;
   gap: 14px;
   /* 滚动条一出现/消失(内容刚超过一屏时)不要改变可用宽度,否则整段文本会重新折行,
      看起来就是一次跳动。stable 会始终预留滚动条的位置 */
   scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
   /* 关掉浏览器的滚动锚定:自动跟随到底部由 JS 负责,两者同时生效会互相打架 */
   overflow-anchor: none;
+}
+
+.chat::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.chat::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+.chat::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .empty {
@@ -1053,22 +1181,25 @@ body {
   font-size: 13px;
 }
 
-/* 输入区 */
+/* 输入区:文本框 / 附件 / 发送按钮等高、垂直居中、间距统一 */
 .composer {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 16px 14px;
   border-top: 1px solid var(--border);
+  background: var(--bg);
 }
 
 .composer-main {
   display: flex;
-  gap: 10px;
+  align-items: stretch;
+  gap: 8px;
 }
 
 .composer textarea {
   flex: 1;
+  min-height: 60px;
   resize: none;
   background: var(--bg);
   color: var(--text);
@@ -1077,11 +1208,17 @@ body {
   padding: 10px 12px;
   font: inherit;
   font-size: 14px;
+  line-height: 1.5;
 }
 
 .composer textarea:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+.composer textarea:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
 }
 
 /* 待发送的图片附件(输入区上方) */
@@ -1134,18 +1271,22 @@ body {
 }
 
 .attach-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 42px;
   background: var(--panel);
   color: var(--muted);
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0 12px;
   cursor: pointer;
-  font-size: 15px;
-  line-height: 1;
 }
 
 .attach-btn:hover:not(:disabled) {
   border-color: var(--accent);
+  color: var(--accent);
 }
 
 .attach-btn:disabled {
@@ -1154,6 +1295,11 @@ body {
 }
 
 .send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 76px;
   background: var(--accent);
   color: #fff;
   border: none;
@@ -1161,14 +1307,24 @@ body {
   padding: 0 20px;
   cursor: pointer;
   font-size: 14px;
+  white-space: nowrap;
+}
+
+.send-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
 .send-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: stretch;
+  min-width: 76px;
   background: var(--red);
   color: #fff;
   border: none;
@@ -1176,6 +1332,7 @@ body {
   padding: 0 20px;
   cursor: pointer;
   font-size: 14px;
+  white-space: nowrap;
 }
 
 .stop-btn:hover {
@@ -1512,45 +1669,7 @@ body {
   cursor: not-allowed;
 }
 
-/* 后台服务(抽屉):顶栏按钮 + 右侧滑出面板 */
-.jobs-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  color: var(--muted);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 3px 10px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.jobs-btn:hover {
-  color: var(--text);
-  border-color: var(--accent);
-}
-
-.jobs-btn.active {
-  color: var(--green);
-  border-color: var(--green);
-}
-
-.jobs-badge {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  background: var(--border);
-  color: var(--text);
-  border-radius: 999px;
-  padding: 0 6px;
-  line-height: 16px;
-}
-
-.jobs-btn.active .jobs-badge {
-  background: var(--green);
-  color: #fff;
-}
+/* 后台服务(抽屉):右侧滑出面板 */
 
 .drawer-backdrop {
   position: fixed;
@@ -1822,7 +1941,7 @@ body {
   word-break: break-word;
 }
 
-/* 左侧边栏底部:配置面板(DeepSeek API Key)—— 只有一行状态 + 一个输入框 */
+/* 左侧边栏底部:配置入口 + 固定定位弹出层(不撑开侧栏布局) */
 .config-block {
   flex-shrink: 0;
   border-top: 1px solid var(--border);
@@ -1834,7 +1953,8 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
+  height: 32px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: none;
@@ -1843,12 +1963,14 @@ body {
   cursor: pointer;
 }
 
-.config-toggle:hover {
+.config-toggle:hover,
+.config-toggle.open {
   background: var(--bg);
   border-color: var(--border);
 }
 
 .config-toggle-icon {
+  display: block;
   flex: 0 0 auto;
   color: var(--muted);
 }
@@ -1891,15 +2013,84 @@ body {
   font-size: 10px;
 }
 
-.config-panel {
-  margin-top: 6px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.config-popover {
+  position: fixed;
+  left: 12px;
+  bottom: 58px;
+  width: min(336px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 80px));
+  overflow-y: auto;
+  padding: 14px;
   background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(31, 35, 40, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  z-index: 70;
+}
+
+.config-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.config-popover-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.config-popover-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.config-popover-close:hover {
+  color: var(--text);
+}
+
+.config-section {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.config-section + .config-section {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.config-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.config-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.config-switch-text {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.config-hint {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
 }
 
 .config-key-input {
@@ -1911,11 +2102,12 @@ body {
 .config-key-input input {
   width: 100%;
   min-width: 0;
+  height: 34px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  padding: 6px 26px 6px 8px;
+  font-size: 12px;
+  padding: 0 44px 0 10px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--bg);
   color: var(--text);
 }
@@ -1927,33 +2119,60 @@ body {
 
 .config-eye {
   position: absolute;
-  right: 4px;
+  right: 5px;
+  height: 24px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
+  border-radius: 6px;
   background: none;
+  color: var(--muted);
   cursor: pointer;
   font-size: 11px;
-  padding: 2px;
-  line-height: 1;
+}
+
+.config-eye:hover {
+  color: var(--accent);
+  background: var(--panel);
 }
 
 .config-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .config-btn {
-  font-size: 11px;
-  padding: 4px 12px;
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  background: var(--accent);
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 14px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.config-btn:hover:not(:disabled) {
+.config-btn.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.config-btn.primary:hover:not(:disabled) {
   filter: brightness(1.08);
+}
+
+.config-btn.secondary:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .config-btn:disabled {
@@ -1965,10 +2184,14 @@ body {
 .config-link {
   border: none;
   background: none;
-  padding: 0;
-  font-size: 11px;
+  padding: 0 4px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
   color: var(--muted);
   cursor: pointer;
+  margin-left: auto;
 }
 
 .config-link:hover:not(:disabled) {
@@ -1985,8 +2208,8 @@ body {
 }
 
 .config-message {
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
 .config-message.ok {
@@ -1999,4 +2222,460 @@ body {
 
 .config-message.err {
   color: var(--red);
+}
+
+/* 配置面板:已发现技能只读列表 */
+.config-skills {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.config-skill {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  padding: 6px 8px;
+}
+
+.config-skill-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.config-skill-desc {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+/* 最终回复代码块的复制按钮(工具结果卡片不带复制按钮) */
+.code-block {
+  position: relative;
+}
+
+.code-block .code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 1;
+  font-size: 11px;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+.code-block .code-copy:hover {
+  opacity: 1;
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* 工具结果高亮:延续工具卡片 <pre> 的字体/背景,只接管语法着色 */
+.tool-card pre code {
+  font-family: inherit;
+  font-size: inherit;
+  background: none;
+  padding: 0;
+}
+
+/* 精简模式:连续工具调用折叠成一组 */
+.tool-group {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+
+.tool-group > summary {
+  cursor: pointer;
+  padding: 7px 12px;
+  color: var(--muted);
+  user-select: none;
+  list-style: none;
+}
+
+.tool-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.tool-group > summary::before {
+  content: "▸ ";
+}
+
+.tool-group[open] > summary::before {
+  content: "▾ ";
+}
+
+.tool-group-body {
+  padding: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* 输入框 ghost text 覆盖层:与 textarea 同字体/内边距/行高,不改 textarea 实际值 */
+.composer-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.composer-input-wrap textarea {
+  flex: 1;
+  width: 100%;
+}
+
+.composer-ghost {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  pointer-events: none;
+  color: transparent;
+}
+
+.composer-ghost-input {
+  color: transparent;
+}
+
+.composer-ghost-text {
+  padding-left: 2px;
+  color: #8c959f;
+}
+
+/* CodeDock:右侧代码面板(懒加载,固定停靠不挤占聊天布局) */
+.codedock {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  max-width: calc(100vw - 280px);
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  box-shadow: -8px 0 28px rgba(31, 35, 40, 0.14);
+  z-index: 40;
+}
+
+.codedock-loading {
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.codedock-resize {
+  position: absolute;
+  left: -3px;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.codedock-resize:hover {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.codedock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex-shrink: 0;
+}
+
+.codedock-title {
+  font-weight: 700;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.codedock-workspace {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codedock-head-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.codedock-head-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.codedock-head-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.codedock-close {
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.codedock-close:hover {
+  color: var(--text);
+}
+
+.codedock-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.codedock-tree {
+  width: 200px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: 6px 4px;
+  background: var(--panel);
+}
+
+.codedock-tree-error,
+.codedock-file-error {
+  font-size: 12px;
+  color: var(--red);
+  background: #ffebe9;
+  border: 1px solid #ffcecb;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px;
+  line-height: 1.5;
+}
+
+.codedock-empty {
+  padding: 16px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.codedock-tree-loading {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 3px 8px;
+}
+
+.codedock-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.codedock-row:hover {
+  background: #eaeef2;
+}
+
+.codedock-row.selected {
+  background: var(--user-bubble);
+  color: var(--accent);
+}
+
+.codedock-row-icon {
+  width: 10px;
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.codedock-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.codedock-editor-pane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.codedock-file-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.codedock-path {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codedock-dirty {
+  font-size: 11px;
+  color: var(--amber, #d29922);
+  white-space: nowrap;
+}
+
+.codedock-status {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codedock-status.error {
+  color: var(--red);
+}
+
+.codedock-save {
+  font-size: 11.5px;
+  padding: 3px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.codedock-save:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.codedock-save:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.codedock-editor-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.codedock-editor {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  resize: none;
+  border: none;
+  outline: none;
+  padding: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.codedock-suggest {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 4px 14px rgba(31, 35, 40, 0.14);
+  z-index: 2;
+}
+
+.codedock-suggest-label,
+.codedock-suggest-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.codedock-suggest-hint {
+  margin-left: auto;
+}
+
+.codedock-suggest-item {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.codedock-suggest-item.active,
+.codedock-suggest-item:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }

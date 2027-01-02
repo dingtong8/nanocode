@@ -18,7 +18,7 @@ type Props = {
   disabled: boolean;
 };
 
-/** 顶栏里的上下文占用条:用量百分比 + 压缩按钮 + 摘要查看 */
+/** 顶栏里的上下文用量条:进度条 + 百分比 + tokens 一组对齐,后接摘要/压缩按钮 */
 export function ContextBar({
   context,
   compacting,
@@ -52,17 +52,11 @@ export function ContextBar({
         }
       >
         <div className="context-track">
-          <div
-            className="context-fill"
-            style={{ width: `${percent}%` }}
-          />
-          <div
-            className="context-threshold"
-            style={{ left: `${threshold}%` }}
-          />
+          <div className="context-fill" style={{ width: `${percent}%` }} />
+          <div className="context-threshold" style={{ left: `${threshold}%` }} />
         </div>
         <span className="context-label">
-          {usage ? `${percent.toFixed(1)}%` : "—"}
+          <span className="context-percent">{usage ? `${percent.toFixed(1)}%` : "—"}</span>
           {usage && (
             <em>
               {formatTokens(usage.tokens)} / {formatTokens(usage.window)}
@@ -77,11 +71,11 @@ export function ContextBar({
           onClick={onToggleSummary}
           title="查看被压缩掉的历史摘要"
         >
-          📝 摘要
+          摘要
         </button>
       )}
       <button
-        className="context-btn"
+        className={`context-btn primary ${compacting ? "active" : ""}`}
         onClick={onCompact}
         disabled={disabled || compacting}
         title={
@@ -90,7 +84,7 @@ export function ContextBar({
             : "把较早的历史消息压缩成摘要（可指定重点）"
         }
       >
-        {compacting ? "压缩中…" : "🗜 压缩上下文"}
+        {compacting ? "压缩中…" : "压缩上下文"}
       </button>
 
       {showSummary && summary && (
@@ -108,7 +102,7 @@ export function ContextBar({
                   : ""}
               </span>
             )}
-            <button className="summary-close" onClick={onToggleSummary}>
+            <button className="summary-close" onClick={onToggleSummary} title="关闭">
               ×
             </button>
           </div>

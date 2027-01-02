@@ -2,8 +2,6 @@
 
 极简编码 Agent：LangGraph Agent Loop（`nanocode_core/agent/`）+ FastAPI 流式服务（`nanocode_core/api/`）+ Vite/React 前端（`frontend/`），会话与历史由 SQLite 持久化（`nanocode_core/storage/`）。
 
-本项目的功能移植自 [kirineko/nanocode-web](https://github.com/kirineko/nanocode-web)（原 `graphcode`），并按本仓库的 uv / PowerShell 约定调整了包名、入口与数据目录。
-
 ## 代码结构
 
 ```
@@ -20,18 +18,20 @@ nanocode_core/
 ├─ jobs/             job.py(Job 模型/端口探测/进程树终止)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/            graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
 │                    history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
-│                    tools/{files,shell,todo,web,background}.py
+│                    skills.py(技能发现/解析/加载)、tools/{files,shell,todo,web,background,skills}.py
 └─ api/              app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(快照 + turns)、
                      stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
-                     routes_{chat,sessions,config,jobs}.py
+                     routes_{chat,sessions,config,jobs,code}.py
 
 frontend/src/
 ├─ App.tsx           页面装配
 ├─ api.ts            后端接口调用
 ├─ constants.ts / types.ts
-├─ hooks/            useChatStore、useChatRun、useRunControl、useSessions、useAttachments、useAppShell
-├─ components/       Sidebar、HeaderBar(Logo/审批开关/思考强度)、ChatArea(Markdown/思考块/工具卡)、
-│                    Composer、ConfigPanel、WorkspacePicker、ApprovalModal、ContextBar、JobsDrawer
+├─ hooks/            useChatStore、useChatRun、useRunControl、useSessions、useAttachments、useAppShell、
+│                    useInputCompletion(输入框补全)、useCodePanel(CodeDock 数据)
+├─ components/       Sidebar、HeaderBar(Logo/面板入口/上下文/开关组/思考强度)、ChatArea(Markdown/代码复制/
+│                    思考块/工具卡高亮)、Composer(ghost 补全)、ConfigPanel、WorkspacePicker、ApprovalModal、
+│                    ContextBar、JobsDrawer、CodeDock(懒加载代码面板)
 └─ utils/            turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)
 ```
 
@@ -45,7 +45,7 @@ nanocode_core/api/ (FastAPI)
    │  agent.agent.stream(stream_mode=["messages","updates"])
    ▼
 nanocode_core/agent/graph.py (LangGraph StateGraph: llm_call ⇄ tool_node，可选 compact_node)
-   本地工具: bash / read / write / edit / grep / glob / todo
+   本地工具: bash / read / write / edit / grep / glob / todo / load_skill
    联网工具: web_search / web_fetch (DeepSeek 工具 API)
    后台服务: job_start / job_list / job_logs / job_stop  → jobs.JOBS
 
@@ -108,7 +108,8 @@ data/
 ├─ config.json      # DeepSeek API Key(权限 600;见「配置」章节)
 ├─ nanocode.db      # LangGraph checkpoint + 会话列表
 ├─ nanocode.db-wal  # SQLite WAL 附属文件
-└─ nanocode.db-shm
+├─ nanocode.db-shm
+└─ skills/          # 项目级技能(每个技能一个目录 + SKILL.md)
 ```
 
 `data/` 下的运行数据已在 `.gitignore` 中忽略（只保留 `.gitkeep`），不会提交到仓库。
@@ -178,8 +179,8 @@ LangGraph 的 `SqliteSaver` 每走一步就把整份状态写成一个新的 che
 
 - 顶栏右侧的占用条显示当前上下文用量（百分比 + tokens / 窗口），悬停可看到明细，竖线是自动压缩阈值；数值来自 `agent.usage.context_usage(messages, summary, compaction)`；
 - **以模型返回的 `usage` 为锚点**，没有锚点时按字符类别加权估算；
-- 自动压缩：`compact_node` 在图入口和每批工具执行后检查用量，阈值由 `settings.CONTEXT_WINDOW`（1M）与 `settings.AUTO_COMPACT_RATIO`（0.4，即约 400K）决定；
-- 主动压缩：顶栏「🗜 压缩上下文」按钮（可填「压缩重点」）或 `POST /api/compact`（`{"session_id","focus"}`）；命令行 `/compact [重点]`；
+- 自动压缩：`compact_node` 在图入口和每批工具执行后检查用量，阈值由 `settings.CONTEXT_WINDOW`（默认 1M，可用环境变量 `NANOCODE_CONTEXT_WINDOW` 覆盖）与 `settings.AUTO_COMPACT_RATIO`（0.4，即约 400K）决定；
+- 主动压缩：顶栏「压缩上下文」按钮（可填「压缩重点」）或 `POST /api/compact`（`{"session_id","focus"}`）；命令行 `/compact [重点]`；
 - 有未完成的挂起任务时拒绝压缩；
 - 压缩按不可拆分单元（AIMessage + 其全部 ToolMessage）分组切分，旧消息生成固定 5 段结构摘要写入 `state.summary`，保留最近若干条原文；多次压缩增量合并旧摘要；`llm_call` 把摘要拼进 system prompt；
 - 摘要调用独立（`SUMMARY_MAX_TOKENS=4000`），不计入 `MAX_LLM_CALLS` 步数预算；
@@ -200,6 +201,7 @@ DeepSeek API Key 有两种来源，**本地保存的优先，其次环境变量*
 | `POST /api/config/api-key` | `{"api_key"}`：校验后保存，返回新的配置概览 |
 | `DELETE /api/config/api-key` | 清除本地保存的 key（回退到环境变量） |
 | `POST /api/config/detect` | 检测环境变量 `DEEPSEEK_API_KEY` 是否已设置 |
+| `GET /api/skills?workspace=` | 只读列出已发现技能（name + description，供配置面板展示） |
 | `GET /api/health` | 健康检查：模型、默认 cwd、key 状态 |
 
 ## 安装与启动
@@ -259,7 +261,7 @@ cd frontend; npm run dev
 - 工作区选择：侧栏顶部的工作区选择器 + 会话按工作区归拢，每个会话可在自己的目录里工作
 - 6 个编码工具：执行命令、读/写/编辑文件、正则搜索、glob 匹配；外加 `todo` 任务清单工具
 - 2 个联网工具：`web_search` 搜索、`web_fetch` 抓取网页正文（Markdown）
-- 后台服务：Agent 用 `job_start` 起常驻进程（`npm run dev` / `uvicorn` 等），顶栏「▶ 服务」抽屉里看日志、停止、重启
+- 后台服务：Agent 用 `job_start` 起常驻进程（`npm run dev` / `uvicorn` 等），顶栏「服务」抽屉里看日志、停止、重启
 - 暂停/续跑：停止会真正中止当前工具并保留挂起点，点「继续运行」从断点继续；挂起状态随 SQLite 持久化，重启服务后也可恢复
 - 上下文显示与压缩：顶栏占用条实时显示 token 用量；用量超过窗口 40% 时自动压缩历史，也可点「压缩上下文」主动压缩
 - 步数预算：超过 `settings.MAX_LLM_CALLS`（默认 200 次 LLM 调用）时优雅收尾并提示，不抛 `GraphRecursionError`
@@ -276,6 +278,8 @@ cd frontend; npm run dev
 
 失败回滚后会把原因追加到 `data/lessons.md`(受保护、已 gitignore,只保留最近 100 条),之后构造 system prompt 时由受保护的 `agent/lessons.py:build_lessons_prompt()` 取最近 10 条(≤4000 字符)注入;`llm.py` 只负责调用拼接。
 
+安全细节:路径检查先规范化(消解 `.` / `..` / 反斜杠 / 越界)且 `PROTECTED_PATHS` 黑名单优先于 `EVOLVABLE_PATHS`(两组配置互斥,有回归测试);自进化模式的 bash 白名单命令用 `shlex.split` 参数列表 + `shell=False` 执行,不走 shell 解释;流式 `tool_end` 事件对工具结果再做一次上限截断(带截断标记);checkpoint 清理除保留最近 N 个外,始终保留带 `__interrupt__` 的审批/暂停挂起点,保证恢复可用。
+
 评测(`evals/`,受保护):
 
 ```powershell
@@ -287,7 +291,7 @@ uv run python evals/runner.py --update-baseline      # 交互确认后写入 eva
 
 ### 自进化模式（Web 入口）
 
-顶栏的「自进化 开/关」开关（`POST /api/evolution`，`{"session_id","evolution":bool}`，与人工审批开关独立并持久化到 `sessions.evolution`）开启后，输入区的消息会被当作**进化目标**：
+顶栏「自进化：开/关」开关（`POST /api/evolution`，`{"session_id","evolution":bool}`，与人工审批开关独立并持久化到 `sessions.evolution`）开启后，输入区的消息会被当作**进化目标**：
 
 - **专用 system prompt**:`agent/llm.py` 在 `evolution_mode()` 为真时追加自进化指令（先读代码→最小 patch→不要手动 git→只改 EVOLVABLE_PATHS→说明白名单 bash→纯讨论不改文件）。
 - **单次闭环，失败即结束**:一次进化只走一遍 `read → edit/write → verify`。验证失败回滚（或被阻断）后，`verify_node` 直接返回一条不带 `tool_calls` 的 `AIMessage`（原因 + 已回滚），`after_verify` 检测到后走 `END`，本轮不再自动重试；用户决定是否发起下一次进化。成功则自动 `git commit -m "evolve: ..."` 后由模型给出简短总结。
@@ -300,7 +304,7 @@ uv run python evals/runner.py --update-baseline      # 交互确认后写入 eva
   - 拒绝命令中出现 `data/`、`evals/` 路径（唯一例外是上面的 `evals/runner.py --json`），防止通过 bash 伪造 lessons 或篡改 eval 任务/基线
   - 白名单命令仍受工作区路径沙箱约束；`job_start` 在自进化模式下直接拒绝
 - **不可修改的边界不变**:`write/edit` 仍由 `check_write_path` 拒绝 `safety.py`、`evals/baseline.json`、`pyproject.toml` 等受保护路径。
-- **前端可观测**:切换后顶栏「自进化 开」高亮、输入区显示「⚡ 自进化模式已开启」提示；事件流复用 NDJSON `notice`（`status`: `evolution_started` / `committed` / `rolled_back` / `blocked`），依次显示「进化中 → 已验证并提交 / 验证失败已回滚 → 本轮结束」。
+- **前端可观测**:切换后顶栏「自进化：开」高亮、输入区显示「⚡ 自进化模式已开启」提示；事件流复用 NDJSON `notice`（`status`: `evolution_started` / `committed` / `rolled_back` / `blocked`），依次显示「进化中 → 已验证并提交 / 验证失败已回滚 → 本轮结束」。
 
 ## 后台任务（服务）
 
@@ -323,7 +327,7 @@ uv run python evals/runner.py --update-baseline      # 交互确认后写入 eva
 - 删除会话会连带停掉该会话的 job；会话归属靠 `jobs` 的 ContextVar，不同会话互相看不到对方的 job；
 - `job_start` 在 `settings.APPROVAL_TOOLS` 里，打开人工审批后也要用户点头。
 
-Web 端（顶栏「▶ 服务」按钮 + 右侧抽屉）：
+Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 
 | 接口 | 说明 |
 |---|---|
@@ -345,6 +349,37 @@ Web 端（顶栏「▶ 服务」按钮 + 右侧抽屉）：
 - 请求在后台线程执行，主线程轮询停止信号：点停止可立即返回；
 - 按文档建议对 HTTP 408 / 429 / 5xx 退避重试（`settings.WEB_RETRIES`，默认 2 次）；402 余额不足直接报错。
 
+## Skills
+
+技能是一个目录 + 一份 `SKILL.md`：YAML frontmatter 至少包含 `name` 与 `description`，正文是给模型的完整指令。技能目录**只扫描项目内路径**（不回退到用户主目录）：
+
+| 优先级 | 目录 | 说明 |
+|---|---|---|
+| 高 | `<工作区>/.nanocode/skills/` | 工作区级；同名技能覆盖项目级 |
+| 低 | `<项目根>/data/skills/` | 项目级（`settings.PROJECT_SKILLS_DIR`） |
+
+- 系统提示词只注入每个技能的 `name` + `description`（总字节上限 `settings.SKILLS_PROMPT_MAX_BYTES`=8 KiB，超出按顺序截断保留前面的技能），并附带指令：当任务与某个技能的 `description` 匹配时，必须先调用 `load_skill` 获取完整指令；没有技能时不注入该区块。
+- 模型调用 `load_skill(name)` 得到三部分：`SKILL.md` 正文（上限 `settings.SKILL_BODY_MAX_BYTES`=32 KiB）、技能目录绝对路径、目录下除 `SKILL.md` 外的文件相对路径列表；需要读附带脚本/文档时直接用现有 `read` 工具。
+- 容错：frontmatter 支持单/双引号；缺少 `name`/`description`、无 frontmatter、frontmatter 未闭合的 `SKILL.md` 记 warning 并跳过，不影响其他技能；`name` 与目录名不一致时以 frontmatter 的 `name` 为准并记 warning。
+- 单元测试：`uv run python -m unittest discover -s tests -v`（临时技能目录建在项目 `data/` 内并自动清理）。
+
+## 前端交互增强
+
+- **顶栏与配置浮层**:顶栏统一 28px 控件高度/8px 圆角/垂直居中,内联 SVG 图标不会被挤压裁切;「服务 / 代码面板」为带 active 状态的按钮组;上下文进度条与百分比/tokens 成组对齐;「人工审批 / 自进化 / 详细模式」统一为 switch + 明确的「开/关」文案,思考强度为统一下拉;窄屏自动隐藏品牌名/tokens 并可换行。配置面板改为固定定位的 popover(圆角/阴影/滚动/点击外部或 Esc 关闭),不撑开侧栏,包含输入补全开关、API Key 表单和只读已发现技能列表。
+- **代码块与工具结果**:最终回复的 Markdown 代码块带「复制」按钮;工具结果卡片不带复制按钮,文件类工具(`read`/`write`/`edit`)的结果按参数路径的扩展名用现有 `highlight.js` 高亮。
+- **精简 / 详细模式**:顶栏「详细模式」开关(局部 `useState`,不持久化)。开启 = 详细模式逐个展示工具卡片;关闭 = 精简模式把连续工具调用折叠成可展开的「工具调用 N 项」分组,不丢会话状态。
+- **分段授权 / 自动续跑**:后端目前只支持逐工具人工审批中断与暂停续跑,没有分段授权/自动续跑事件协议,本项未实现,列为后续建议。
+- **CodeDock(右侧代码面板)**:顶栏「代码面板」按钮打开(显示开/关状态),`React.lazy` + 动态 `import()` 按需加载(首屏不加载其 chunk),关闭即卸载;面板左缘可拖动调宽。文件树懒加载目录,支持文本编辑、`Ctrl+S` 保存(防重复提交,失败保留本地内容并显示错误)、未保存切换文件/关闭面板确认、>1 MiB 或二进制文件提示不加载、Python 文件根据当前内容用后端 `ast` 提取符号做轻量补全(Tab/点击接受、Esc 关闭)。
+  - 后端接口(`nanocode_core/api/routes_code.py`,路径限制在工作区内):
+    | 接口 | 说明 |
+    |---|---|
+    | `GET /api/code/tree?workspace=&path=` | 列出目录下的子目录与文件 |
+    | `GET /api/code/file?workspace=&path=` | 读取文本文件(>1 MiB / 二进制返回可读错误) |
+    | `POST /api/code/file` | 保存 `{workspace, path, content}` |
+    | `POST /api/code/symbols` | `{content}` → `{symbols}`(标准库 `ast`,不引入新依赖) |
+- **输入框 AI 补全(ghost text)**:输入停顿 ≥ 400ms 才请求,新输入/卸载用 `AbortController` 取消上一个请求,3s 超时静默失败;ghost 以覆盖层渲染在文本末尾,不改 textarea 值/高度,`Tab`/右键接受、`Esc` 或继续输入取消;请求用独立轻量提示,不进聊天历史/Agent loop。可在左侧「配置」popover 关闭「输入框 AI 补全」(关闭后不发任何请求,默认开启)。
+  - 后端接口:`POST /api/completion`(`{input, context}` → `{completion}`),复用当前生效的 DeepSeek 配置,输入截断到 2 KiB、总超时 5s,任何异常/超时都返回空补全。
+
 ## 环境变量
 
 | 变量 | 说明 |
@@ -354,6 +389,7 @@ Web 端（顶栏「▶ 服务」按钮 + 右侧抽屉）：
 | `MODEL` | 模型名，默认 `deepseek-flash` |
 | `NANOCODE_DB` | SQLite 数据库路径，默认 `data/nanocode.db`（项目根目录下） |
 | `NANOCODE_CONFIG` | API Key 配置文件路径，默认 `data/config.json`（项目根目录下） |
+| `NANOCODE_CONTEXT_WINDOW` | 模型上下文窗口 tokens（正整数，默认 `1000000`；与真实模型窗口不一致时覆盖） |
 | `NANOCODE_NO_BROWSER` | 设为 `1` 时 `nanocode.py web` 不自动打开浏览器 |
 
 ## 开发检查
@@ -361,6 +397,7 @@ Web 端（顶栏「▶ 服务」按钮 + 右侧抽屉）：
 ```powershell
 uv sync
 uv run python -m compileall -q nanocode.py web_server.py nanocode_core
+uv run python -m unittest discover -s tests -v   # 后端单元测试(Skills/补全/CodeDock/安全)
 cd frontend; npm run build    # 前端类型检查 + 构建
 ```
 

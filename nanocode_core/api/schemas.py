@@ -85,3 +85,19 @@ class JobStartRequest(BaseModel):
 
 class ApiKeyRequest(BaseModel):
     api_key: str = Field(min_length=1, max_length=400)
+
+
+class CompletionRequest(BaseModel):
+    # 输入框当前文本与少量上下文;后端自行截断,不写入聊天历史
+    input: str = Field(default="", max_length=100_000)
+    context: str = Field(default="", max_length=100_000)
+
+
+class CodeWriteRequest(BaseModel):
+    workspace: str = Field(default="", max_length=4096)
+    path: str = Field(min_length=1, max_length=4096)
+    content: str = Field(default="")
+
+
+class CodeSymbolsRequest(BaseModel):
+    content: str = Field(default="", max_length=4_000_000)

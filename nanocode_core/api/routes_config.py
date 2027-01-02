@@ -3,7 +3,9 @@
 from fastapi import APIRouter
 
 from nanocode_core import config
+from nanocode_core.agent import skills
 from nanocode_core.api.schemas import ApiKeyRequest
+from nanocode_core.common.runtime import resolve_workspace
 from nanocode_core.settings import DEFAULT_CWD, MODEL
 
 router = APIRouter()
@@ -65,6 +67,25 @@ def delete_api_key():
     """清除网页端保存的 API Key(环境变量里的仍然生效)"""
     config.clear_api_key()
     return {"ok": True, "config": config_view()}
+
+
+@router.get("/api/skills")
+def list_skills(workspace: str = ""):
+    """只读列出已发现技能(name + description),给配置面板展示用。"""
+    resolved, error = resolve_workspace(workspace.strip())
+    if error:
+        return {"ok": False, "error": error, "skills": []}
+    target = resolved or DEFAULT_CWD
+    try:
+        found = skills.discover_skills(workspace_dir=target)
+    except Exception:
+        found = []
+    return {
+        "ok": True,
+        "skills": [
+            {"name": skill.name, "description": skill.description} for skill in found
+        ],
+    }
 
 
 @router.post("/api/config/detect")

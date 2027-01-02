@@ -5,13 +5,16 @@ import threading
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
+from langchain.messages import HumanMessage, SystemMessage
 
 from nanocode_core import storage
+from nanocode_core.agent import llm
 from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, Session, get_session
 from nanocode_core.api.schemas import (
     ApproveRequest,
     ChatRequest,
     CompactRequest,
+    CompletionRequest,
     EvolutionRequest,
     SessionRequest,
     validate_images,
@@ -20,7 +23,15 @@ from nanocode_core.api.snapshot import has_pending_work, pending_approval
 from nanocode_core.api.stream import conflict_response, error_stream, stream_response
 from nanocode_core.api.worker import agent_worker
 from nanocode_core.common.runtime import resolve_workspace
-from nanocode_core.settings import DEFAULT_CWD, REASONING_EFFORTS
+from nanocode_core.common.text import message_text
+from nanocode_core.settings import (
+    COMPLETION_CONTEXT_MAX_CHARS,
+    COMPLETION_INPUT_MAX_CHARS,
+    COMPLETION_OUTPUT_MAX_CHARS,
+    COMPLETION_TIMEOUT,
+    DEFAULT_CWD,
+    REASONING_EFFORTS,
+)
 
 router = APIRouter()
 
@@ -144,6 +155,65 @@ def chat(req: ChatRequest):
         return error_stream(f"{type(err).__name__}: {err}")
     # meta 事件里带上该会话实际使用的工作区
     return stream_response(session_id, events, session.workspace or DEFAULT_CWD)
+
+
+COMPLETION_SYSTEM_PROMPT = (
+    "You are an inline autocomplete for a coding agent's chat input box. "
+    "Continue the user's draft naturally and concisely in the same language. "
+    "Return ONLY the text to append after the draft: do not repeat the draft, "
+    "do not explain, do not use markdown fences. If the draft ends mid-sentence, "
+    "include the needed leading space or punctuation."
+)
+
+
+def _clean_completion(raw: str, draft: str) -> str:
+    """清洗模型补全:只留首行、去掉重复草稿前缀、限制长度;保留必要的行首空格。"""
+    text = (raw or "").replace("\r\n", "\n").lstrip("\n")
+    if not text.strip():
+        return ""
+    line = text.splitlines()[0].rstrip()
+    if line.startswith(draft):
+        line = line[len(draft) :]
+    return line[:COMPLETION_OUTPUT_MAX_CHARS]
+
+
+@router.post("/api/completion")
+def completion(req: CompletionRequest):
+    """输入框 AI 补全(ghost text):独立轻量提示,不进聊天历史、不触发 Agent loop。
+
+    任何失败/超时都返回空补全(HTTP 200),前端静默忽略。
+    """
+    draft = req.input[-COMPLETION_INPUT_MAX_CHARS:]
+    if len(draft.strip()) < 3:
+        return {"completion": ""}
+    context = req.context[-COMPLETION_CONTEXT_MAX_CHARS:].strip()
+    user_prompt = (
+        (f"Recent conversation context (for tone only):\n{context}\n\n" if context else "")
+        + f"Draft:\n{draft}\n\nContinuation:"
+    )
+    result: dict[str, str] = {}
+
+    def run() -> None:
+        try:
+            response = llm.completion_model().invoke(
+                [
+                    SystemMessage(content=COMPLETION_SYSTEM_PROMPT),
+                    HumanMessage(content=user_prompt),
+                ]
+            )
+            result["text"] = message_text(response.content)
+        except Exception:
+            result["text"] = ""
+
+    try:
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(COMPLETION_TIMEOUT)
+        if worker.is_alive():
+            return {"completion": ""}
+        return {"completion": _clean_completion(result.get("text", ""), draft)}
+    except Exception:
+        return {"completion": ""}
 
 
 @router.post("/api/evolution")

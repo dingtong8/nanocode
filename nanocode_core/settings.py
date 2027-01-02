@@ -2,6 +2,8 @@
 
 import os
 
+from nanocode_core.config import DATA_DIR
+
 MODEL = (os.environ.get("MODEL") or "deepseek-flash").strip() or "deepseek-flash"
 
 # 思考强度(DeepSeek reasoning_effort):none 关闭思考,low/high/max 打开思考并控制力度
@@ -11,11 +13,26 @@ DEFAULT_REASONING_EFFORT = "high"  # 与 DeepSeek 的默认一致
 # 工作区与工具输出约束
 DEFAULT_CWD = os.getcwd()  # 默认工作区:进程启动目录;web 端可按会话指定别的目录
 MAX_OUTPUT = 30_000  # 工具输出最大字符数,防止撑爆上下文
+STREAM_TOOL_RESULT_MAX_CHARS = MAX_OUTPUT  # 流式 tool_end 事件的工具结果兜底上限
 BASH_TIMEOUT = 30  # bash 命令超时(秒)
 IGNORE_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build"}
 
 # 上下文管理:窗口大小、自动压缩阈值、压缩策略
-CONTEXT_WINDOW = 1_000_000  # deepseek-flash 上下文窗口(官方文档 1M tokens)
+CONTEXT_WINDOW_ENV = "NANOCODE_CONTEXT_WINDOW"  # 可用环境变量覆盖模型上下文窗口
+DEFAULT_CONTEXT_WINDOW = 1_000_000  # deepseek-flash 默认上下文窗口(官方文档 1M tokens)
+
+
+def _context_window() -> int:
+    """从环境变量读取上下文窗口;未设置/非法值回落到默认值。"""
+    raw = (os.environ.get(CONTEXT_WINDOW_ENV) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_CONTEXT_WINDOW
+    return value if value > 0 else DEFAULT_CONTEXT_WINDOW
+
+
+CONTEXT_WINDOW = _context_window()
 AUTO_COMPACT_RATIO = 0.4  # 用到窗口的 40% 时自动压缩历史
 KEEP_RECENT_MESSAGES = 10  # 自动压缩后原样保留的最近消息条数(按完整分组切)
 KEEP_RECENT_TOKENS = 150_000  # 自动压缩后保留的近期上下文 token 下限
@@ -24,6 +41,26 @@ KEEP_RECENT_MANUAL_TOKENS = 0  # 手动压缩不看 token 下限:点了就压,�
 SUMMARY_MAX_TOKENS = 4000  # 摘要本身的最大输出
 SUMMARY_MSG_MAX_CHARS = 8_000  # 送进摘要的单条消息最大字符数(头尾保留)
 SUMMARY_INPUT_MAX_CHARS = 240_000  # 送进摘要的消息总字符上限
+
+# Skills:技能目录与大小上限(全部位于项目目录内,不回退到用户主目录)
+SKILL_FILE_NAME = "SKILL.md"  # 技能定义文件名
+SKILLS_DIR_NAME = "skills"  # 技能目录名
+WORKSPACE_SKILLS_DIR = os.path.join(".nanocode", SKILLS_DIR_NAME)  # 工作区级(相对工作区)
+PROJECT_SKILLS_DIR = os.path.join(DATA_DIR, SKILLS_DIR_NAME)  # 项目级:<项目根>/data/skills
+SKILLS_PROMPT_MAX_BYTES = 8 * 1024  # 注入系统提示词的 Skills 区块总字节上限
+SKILL_BODY_MAX_BYTES = 32 * 1024  # load_skill 返回的 SKILL.md 正文字节上限
+
+# CodeDock(浏览器内查看/编辑工作区文件)
+CODE_MAX_FILE_BYTES = 1024 * 1024  # 可打开/编辑的单文件上限(1 MiB)
+CODE_MAX_SAVE_BYTES = 2 * 1024 * 1024  # 保存请求内容上限(UTF-8 字节)
+CODE_SYMBOL_LIMIT = 200  # Python 符号补全返回的符号数上限
+
+# 输入框 AI 补全(ghost text):独立轻量请求,不进入聊天历史/Agent loop
+COMPLETION_INPUT_MAX_CHARS = 2048  # 输入草稿截断上限
+COMPLETION_CONTEXT_MAX_CHARS = 2000  # 附带上下文截断上限
+COMPLETION_OUTPUT_MAX_CHARS = 200  # 返回补全文本上限
+COMPLETION_MAX_TOKENS = 128  # 补全模型最大输出
+COMPLETION_TIMEOUT = 5  # 后端等待模型超时(秒);前端另有 3s AbortController 超时
 
 # 联网工具(DeepSeek 工具 API):只读接口,与模型共用同一个 API Key
 WEB_TIMEOUT = 60  # 单次请求超时(秒)

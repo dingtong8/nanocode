@@ -8,6 +8,7 @@ verify 在提交前再查一次(即使 Agent 绕过 write 直接改文件也会�
 """
 
 import os
+import posixpath
 import re
 from pathlib import Path
 
@@ -77,14 +78,48 @@ def is_evolvable(rel: str) -> bool:
     return _matches(rel, EVOLVABLE_PATHS)
 
 
+def normalize_rel_path(rel: str) -> str | None:
+    """把项目内相对路径规范化为 posix 形式(消解 . / .. / 反斜杠);越出项目根返回 None。"""
+    text = (rel or "").replace("\\", "/").strip()
+    if not text or text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        return None
+    while text.startswith("./"):
+        text = text[2:]
+    normalized = posixpath.normpath(text)
+    if normalized in ("", ".", "..") or normalized.startswith("../"):
+        return None
+    return normalized
+
+
 def check_changed_paths(changed: list[str]) -> str | None:
-    """verify 用:一次改动是否全部落在可进化白名单内。通过返回 None,否则返回原因。"""
-    for rel in changed:
+    """verify 用:一次改动是否全部落在可进化白名单内。通过返回 None,否则返回原因。
+
+    先规范化路径再检查,且黑名单(PROTECTED_PATHS)优先于白名单(EVOLVABLE_PATHS):
+    即使未来两组配置意外重叠,受保护路径也永远不会被当作可进化。
+    """
+    for raw in changed:
+        rel = normalize_rel_path(raw)
+        if rel is None:
+            return f"path escapes project root: {raw}"
         if is_protected(rel):
             return f"protected path modified: {rel}"
         if not is_evolvable(rel):
             return f"file outside EVOLVABLE_PATHS modified: {rel}"
     return None
+
+
+def path_policy_conflicts() -> list[tuple[str, str]]:
+    """检查 EVOLVABLE_PATHS 与 PROTECTED_PATHS 是否存在交集(测试/体检用)。"""
+    conflicts: list[tuple[str, str]] = []
+    for evolvable in EVOLVABLE_PATHS:
+        for protected in PROTECTED_PATHS:
+            ev_sample = evolvable + "__probe__" if evolvable.endswith("/") else evolvable
+            pro_sample = protected + "__probe__" if protected.endswith("/") else protected
+            if (is_protected(ev_sample) and is_evolvable(ev_sample)) or (
+                is_protected(pro_sample) and is_evolvable(pro_sample)
+            ):
+                conflicts.append((evolvable, protected))
+    return conflicts
 
 
 # ---------------------------------------------------------------- 工作区

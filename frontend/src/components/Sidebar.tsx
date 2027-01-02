@@ -21,14 +21,18 @@ type Props = {
   config: ConfigView | null;
   showConfig: boolean;
   onToggleConfig: () => void;
+  onCloseConfig: () => void;
   onConfigChange: (config: ConfigView) => void;
+  completionEnabled: boolean;
+  onToggleCompletion: () => void;
 };
 
 export function Sidebar(props: Props) {
   const {
     groups, sessionsCount, currentWorkspace, sessionId, streaming, remoteRunning,
     collapsedGroups, onToggleGroup, onOpenWorkspace, onNewSession,
-    onOpenSession, onRemoveSession, config, showConfig, onToggleConfig, onConfigChange,
+    onOpenSession, onRemoveSession, config, showConfig, onToggleConfig, onCloseConfig,
+    onConfigChange, completionEnabled, onToggleCompletion,
   } = props;
   const busy = streaming || remoteRunning;
 
@@ -78,7 +82,11 @@ export function Sidebar(props: Props) {
         config={config}
         open={showConfig}
         onToggle={onToggleConfig}
+        onClose={onCloseConfig}
         onChange={onConfigChange}
+        completionEnabled={completionEnabled}
+        onToggleCompletion={onToggleCompletion}
+        workspace={currentWorkspace}
       />
     </aside>
   );

@@ -278,6 +278,22 @@ export async function clearApiKey(): Promise<{ ok: boolean; config?: ConfigView 
   return res.json();
 }
 
+/** 只读技能列表项(name + description) */
+export type SkillInfo = { name: string; description: string };
+
+/** 读取已发现技能(项目级 data/skills + 工作区级 .nanocode/skills) */
+export async function fetchSkills(workspace: string): Promise<SkillInfo[]> {
+  const query = workspace ? `?workspace=${encodeURIComponent(workspace)}` : "";
+  try {
+    const res = await fetch(`/api/skills${query}`);
+    if (!res.ok) return [];
+    const data = (await res.json()) as { ok?: boolean; skills?: SkillInfo[] };
+    return data.ok === false ? [] : (data.skills ?? []);
+  } catch {
+    return [];
+  }
+}
+
 /** 检测环境变量 DEEPSEEK_API_KEY 是否可用 */
 export async function detectEnvKey(): Promise<{
   ok: boolean;
@@ -342,4 +358,110 @@ export async function fetchJobLogs(
     `/api/jobs/${encodeURIComponent(jobId)}/logs?lines=${lines}`,
   );
   return { logs: data.logs ?? "", job: data.job };
+}
+
+// ------------------------------------------------------------------ CodeDock(工作区文件)
+
+/** 文件树一项:目录或文件(路径相对工作区) */
+export type CodeTreeEntry = {
+  name: string;
+  path: string;
+  type: "dir" | "file";
+  size?: number;
+};
+
+/** 解析 CodeDock 接口响应:{ok:false,error} 转成可读错误 */
+async function codeJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  let data: (T & { ok?: boolean; error?: string }) | null = null;
+  try {
+    data = (await res.json()) as T & { ok?: boolean; error?: string };
+  } catch {
+    // 非 JSON 响应按 HTTP 状态报错
+  }
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+/** 列出工作区内某目录的子目录与文件(文件树) */
+export async function fetchCodeTree(
+  workspace: string,
+  path = "",
+): Promise<{ path: string; entries: CodeTreeEntry[] }> {
+  const query = `workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`;
+  const data = await codeJson<{ path?: string; entries?: CodeTreeEntry[] }>(
+    `/api/code/tree?${query}`,
+  );
+  return { path: data.path ?? path, entries: data.entries ?? [] };
+}
+
+/** 读取工作区内的文本文件(过大/二进制会返回可读错误) */
+export async function readCodeFile(
+  workspace: string,
+  path: string,
+): Promise<{ path: string; content: string; size: number }> {
+  const query = `workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`;
+  const data = await codeJson<{ path?: string; content?: string; size?: number }>(
+    `/api/code/file?${query}`,
+  );
+  return { path: data.path ?? path, content: data.content ?? "", size: data.size ?? 0 };
+}
+
+/** 保存编辑后的文件内容 */
+export async function saveCodeFile(
+  workspace: string,
+  path: string,
+  content: string,
+): Promise<{ path: string; size: number }> {
+  const data = await codeJson<{ path?: string; size?: number }>("/api/code/file", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workspace, path, content }),
+  });
+  return { path: data.path ?? path, size: data.size ?? 0 };
+}
+
+/** 用后端 ast 提取当前 Python 文件符号(失败返回空列表,不打扰编辑) */
+export async function fetchPythonSymbols(
+  content: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  try {
+    const res = await fetch("/api/code/symbols", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+      signal,
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { symbols?: string[] };
+    return data.symbols ?? [];
+  } catch {
+    return [];
+  }
+}
+
+// ------------------------------------------------------------------ 输入框 AI 补全
+
+/** 请求输入框 ghost text 补全;失败/超时/非 2xx 一律返回空串(静默失败) */
+export async function fetchInputCompletion(
+  input: string,
+  context: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  try {
+    const res = await fetch("/api/completion", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input, context }),
+      signal,
+    });
+    if (!res.ok) return "";
+    const data = (await res.json()) as { completion?: string };
+    return typeof data.completion === "string" ? data.completion : "";
+  } catch {
+    return "";
+  }
 }

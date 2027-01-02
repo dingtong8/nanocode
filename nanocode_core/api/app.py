@@ -11,7 +11,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from nanocode_core.api import routes_chat, routes_config, routes_jobs, routes_sessions
+from nanocode_core.api import (
+    routes_chat,
+    routes_code,
+    routes_config,
+    routes_jobs,
+    routes_sessions,
+)
 
 # nanocode_core/api/app.py → nanocode_core/api → nanocode_core → 项目根目录
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -64,7 +70,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for module in (routes_config, routes_sessions, routes_chat, routes_jobs):
+for module in (routes_config, routes_sessions, routes_chat, routes_jobs, routes_code):
     app.include_router(module.router)
 
 DIST_DIR = find_dist()

@@ -35,9 +35,9 @@ from nanocode_core.common.runtime import (
     set_workspace,
     workspace,
 )
-from nanocode_core.common.text import message_text, user_content
+from nanocode_core.common.text import message_text, middle_truncate, user_content
 from nanocode_core.safety import PROJECT_ROOT
-from nanocode_core.settings import CANCELLED_TOOL_RESULT
+from nanocode_core.settings import CANCELLED_TOOL_RESULT, STREAM_TOOL_RESULT_MAX_CHARS
 
 
 # ---------------------------------------------------------------- 事件翻译
@@ -90,13 +90,19 @@ def emit_tool_ends(events: queue.Queue, messages: list[Any]) -> None:
     """工具结果广播给前端(tool_end);步数用尽时把说明文字也回显"""
     for msg in messages:
         if isinstance(msg, ToolMessage):
-            result = str(msg.content)
+            raw = str(msg.content)
+            # 流式事件发往浏览器前再兜底截断一次,避免超长输出阻塞 NDJSON 解析/渲染
+            result = (
+                middle_truncate(raw, STREAM_TOOL_RESULT_MAX_CHARS)
+                if len(raw) > STREAM_TOOL_RESULT_MAX_CHARS
+                else raw
+            )
             events.put(
                 {
                     "type": "tool_end",
                     "id": msg.tool_call_id,
                     "result": result,
-                    "cancelled": result == CANCELLED_TOOL_RESULT,
+                    "cancelled": raw == CANCELLED_TOOL_RESULT,
                 }
             )
         elif isinstance(msg, AIMessage):

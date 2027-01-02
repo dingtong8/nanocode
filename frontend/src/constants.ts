@@ -43,3 +43,9 @@ export const DEFAULT_CONTEXT: ContextUsage = {
 /** 新会话的默认值(与后端 storage.DEFAULT_APPROVAL / DEFAULT_REASONING_EFFORT 一致) */
 export const NEW_SESSION_APPROVAL = false;
 export const NEW_SESSION_EFFORT: ReasoningEffort = "high";
+
+/** 输入框 AI 补全(ghost text):防抖 / 超时 / 最短触发长度 */
+export const COMPLETION_DEBOUNCE_MS = 400;
+export const COMPLETION_TIMEOUT_MS = 3000;
+export const COMPLETION_MIN_CHARS = 3;
+export const COMPLETION_MAX_CHARS = 200;

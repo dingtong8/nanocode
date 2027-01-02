@@ -96,11 +96,66 @@ _conn.commit()
 _lock = threading.Lock()
 
 
+def _prune_thread(conn: sqlite3.Connection, thread: str, ns: str, keep: int) -> int:
+    """清理单个 thread 的旧 checkpoint,返回删除的 checkpoint 行数。
+
+    除了最近 keep 个,还要保留带 `__interrupt__` 写入的 checkpoint:人工审批/暂停
+    挂起点可能早于最近 keep 个快照,误删会让 /api/resume 或审批恢复失效。
+    """
+    kept = [
+        r["checkpoint_id"]
+        for r in conn.execute(
+            "SELECT checkpoint_id FROM checkpoints "
+            "WHERE thread_id = ? AND checkpoint_ns = ? "
+            "ORDER BY checkpoint_id DESC LIMIT ?",
+            (thread, ns, keep),
+        ).fetchall()
+    ]
+    if not kept:
+        return 0
+    newest = kept[-1]
+    interrupt_ids = [
+        r["checkpoint_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT checkpoint_id FROM writes "
+            "WHERE thread_id = ? AND checkpoint_ns = ? AND channel = '__interrupt__' "
+            "AND checkpoint_id < ?",
+            (thread, ns, newest),
+        ).fetchall()
+    ]
+    with conn:
+        if interrupt_ids:
+            marks = ",".join("?" for _ in interrupt_ids)
+            params = [thread, ns, newest, *interrupt_ids]
+            cur = conn.execute(
+                "DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_ns = ? "
+                f"AND checkpoint_id < ? AND checkpoint_id NOT IN ({marks})",
+                params,
+            )
+            conn.execute(
+                "DELETE FROM writes WHERE thread_id = ? AND checkpoint_ns = ? "
+                f"AND checkpoint_id < ? AND checkpoint_id NOT IN ({marks})",
+                params,
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_ns = ? "
+                "AND checkpoint_id < ?",
+                (thread, ns, newest),
+            )
+            conn.execute(
+                "DELETE FROM writes WHERE thread_id = ? AND checkpoint_ns = ? "
+                "AND checkpoint_id < ?",
+                (thread, ns, newest),
+            )
+    return cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+
+
 def prune_checkpoints(session_id: str | None = None, keep: int = KEEP_CHECKPOINTS) -> int:
     """删掉每个会话较早的 checkpoint(连同它们的 writes),返回删除的行数。
 
     session_id 为 None 时处理所有会话(启动时做一次);writes 里指向已删 checkpoint 的
-    行也一并清掉,不然那张表会留下孤儿记录。
+    行也一并清掉,不然那张表会留下孤儿记录。带 `__interrupt__` 的挂起点始终保留。
     """
     keep = max(1, keep)
     deleted = 0
@@ -113,30 +168,7 @@ def prune_checkpoints(session_id: str | None = None, keep: int = KEEP_CHECKPOINT
             thread, ns = row["thread_id"], row["checkpoint_ns"]
             if session_id is not None and thread != session_id:
                 continue
-            kept = [
-                r["checkpoint_id"]
-                for r in _conn.execute(
-                    "SELECT checkpoint_id FROM checkpoints "
-                    "WHERE thread_id = ? AND checkpoint_ns = ? "
-                    "ORDER BY checkpoint_id DESC LIMIT ?",
-                    (thread, ns, keep),
-                ).fetchall()
-            ]
-            if not kept:
-                continue
-            newest = kept[-1]
-            with _conn:
-                cur = _conn.execute(
-                    "DELETE FROM checkpoints WHERE thread_id = ? AND checkpoint_ns = ? "
-                    "AND checkpoint_id < ?",
-                    (thread, ns, newest),
-                )
-                deleted += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
-                _conn.execute(
-                    "DELETE FROM writes WHERE thread_id = ? AND checkpoint_ns = ? "
-                    "AND checkpoint_id < ?",
-                    (thread, ns, newest),
-                )
+            deleted += _prune_thread(_conn, thread, ns, keep)
     return deleted
 
 

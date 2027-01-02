@@ -1,5 +1,6 @@
 """bash 工具:执行 shell 命令并返回合并后的输出。"""
 
+import shlex
 import subprocess
 import threading
 import time
@@ -22,8 +23,17 @@ def bash(cmd: str) -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    argv: list[str] | None = None
     if evolution_mode():
         blocked = check_evolution_bash_command(cmd)
+        if not blocked:
+            # 自进化白名单命令不用 shell:按参数列表直接执行,杜绝 shell 解释/注入
+            try:
+                argv = shlex.split(cmd, posix=True)
+            except ValueError as err:
+                return f"error: invalid command: {err}"
+            if not argv:
+                return "error: evolution mode: empty command"
     else:
         blocked = check_bash_command(cmd)
     if blocked:
@@ -31,8 +41,8 @@ def bash(cmd: str) -> str:
     try:
         # start_new_session:让命令及子进程处于独立进程组,停止时可以整组杀掉
         proc = subprocess.Popen(
-            cmd,
-            shell=True,
+            argv if argv is not None else cmd,
+            shell=argv is None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

@@ -12,6 +12,7 @@ from langgraph.types import interrupt
 from nanocode_core import config, storage
 from nanocode_core.agent.history import ensure_tool_results
 from nanocode_core.agent.lessons import build_lessons_prompt
+from nanocode_core.agent.skills import build_skills_prompt
 from nanocode_core.agent.tools import tools
 from nanocode_core.common.runtime import (
     current_reasoning_effort,
@@ -21,6 +22,7 @@ from nanocode_core.common.runtime import (
 )
 from nanocode_core.settings import (
     BASH_TIMEOUT,
+    COMPLETION_MAX_TOKENS,
     DEFAULT_REASONING_EFFORT,
     MODEL,
     REASONING_EFFORTS,
@@ -80,6 +82,11 @@ def model_for_effort(effort: str):
 def summary_model():
     """摘要用的模型(独立 max_tokens;同样跟随当前生效的 API Key)"""
     return chat_model(max_tokens=SUMMARY_MAX_TOKENS)
+
+
+def completion_model():
+    """输入框补全用的轻量模型(独立 max_tokens、关闭思考降低延迟;同 key 复用缓存)"""
+    return chat_model(max_tokens=COMPLETION_MAX_TOKENS).bind(reasoning_effort="none")
 
 
 def prune_own_checkpoints(run_config: RunnableConfig | None) -> None:
@@ -194,6 +201,9 @@ def build_system_prompt(summary: str = "") -> str:
     lessons = build_lessons_prompt()
     if lessons:
         prompt += "\n\n" + lessons
+    skills_prompt = build_skills_prompt()
+    if skills_prompt:
+        prompt += "\n\n" + skills_prompt
     if summary:
         prompt += (
             "\n\n## Summary of earlier conversation\n"
