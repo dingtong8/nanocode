@@ -6,6 +6,7 @@
 
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
@@ -31,8 +32,13 @@ from nanocode_core.agent import (
     verify,
 )
 from nanocode_core.agent.tools import tools, tools_by_name
+from nanocode_core.api import routes_chat as routes_chat_module
+from nanocode_core.api import routes_sessions as routes_sessions_module
+from nanocode_core.api import runtime as api_runtime
+from nanocode_core.api import worker as worker_module
 from nanocode_core.api.app import app
 from nanocode_core.api.runtime import config_for
+from nanocode_core.common import runtime as common_runtime
 from nanocode_core.common.runtime import (
     ApprovalSwitch,
     reset_approval_switch,
@@ -802,6 +808,179 @@ class LessonsTests(FeatureTestBase):
             self.assertEqual(lessons.build_lessons_prompt(), "")
         finally:
             lessons.LESSONS_PATH = original
+
+
+# ---------------------------------------------------------------- 审批开关同步
+class ApprovalSyncTests(FeatureTestBase):
+    def _cleanup_session(self, session_id: str) -> None:
+        with api_runtime.SESSIONS_LOCK:
+            session = api_runtime.SESSIONS.pop(session_id, None)
+        if session is not None and session.lock.locked():
+            try:
+                session.lock.release()
+            except RuntimeError:
+                pass
+        try:
+            storage.delete_session(session_id)
+        except Exception:
+            pass
+
+    def _new_session(self, approval: bool = False) -> tuple[str, object]:
+        session_id = f"test-approval-{uuid.uuid4().hex[:8]}"
+        self.addCleanup(self._cleanup_session, session_id)
+        storage.touch_session(session_id, message="approval test", approval_required=approval)
+        _, session = api_runtime.get_session(session_id)
+        return session_id, session
+
+    def test_approval_mode_persists_and_chat_cannot_override_with_stale_value(self):
+        session_id, session = self._new_session(False)
+        res = self.client.post(
+            "/api/approval-mode", json={"session_id": session_id, "enabled": True}
+        )
+        self.assertEqual(res.status_code, 200)
+        payload = res.json()
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["approval_required"])
+        self.assertTrue(session.approval_switch.enabled)
+        self.assertTrue(storage.get_session(session_id)["approval_required"])
+
+        seen: dict = {}
+
+        def fake_spawn(sess, events, *args, **kwargs):
+            seen["enabled"] = sess.approval_switch.enabled
+            events.put(None)
+
+        try:
+            with mock.patch.object(routes_chat_module, "spawn_worker_locked", fake_spawn):
+                response = self.client.post(
+                    "/api/chat",
+                    json={
+                        "session_id": session_id,
+                        "message": "next",
+                        "approval_required": False,  # 旧前端的过期值不得覆盖后端真源
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                lines = [ln for ln in response.text.splitlines() if ln.strip()]
+                self.assertTrue(lines)
+        finally:
+            if session.lock.locked():
+                session.lock.release()
+        self.assertTrue(seen.get("enabled"))
+        self.assertTrue(session.approval_switch.enabled)
+        self.assertTrue(storage.get_session(session_id)["approval_required"])
+
+        off = self.client.post(
+            "/api/approval-mode", json={"session_id": session_id, "enabled": False}
+        ).json()
+        self.assertFalse(off["approval_required"])
+        self.assertFalse(session.approval_switch.enabled)
+        self.assertFalse(storage.get_session(session_id)["approval_required"])
+
+    def test_new_session_accepts_initial_approval_and_persists_before_worker(self):
+        seen: dict = {}
+
+        def fake_spawn(sess, events, *args, **kwargs):
+            seen["session_id"] = sess.session_id
+            seen["enabled"] = sess.approval_switch.enabled
+            events.put(None)
+
+        with mock.patch.object(routes_chat_module, "spawn_worker_locked", fake_spawn):
+            response = self.client.post(
+                "/api/chat",
+                json={"session_id": "", "message": "first", "approval_required": True},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(seen.get("session_id"))
+            session_id = seen["session_id"]
+            self.addCleanup(self._cleanup_session, session_id)
+            _, session = api_runtime.get_session(session_id)
+            if session.lock.locked():
+                session.lock.release()
+        self.assertTrue(seen["enabled"])
+        self.assertTrue(storage.get_session(session_id)["approval_required"])
+
+    def test_toggle_off_rejected_while_approval_pending(self):
+        session_id, session = self._new_session(True)
+        with mock.patch.object(
+            routes_sessions_module,
+            "pending_approval",
+            return_value={"id": "c1", "name": "bash", "args": {"cmd": "echo hi"}},
+        ):
+            res = self.client.post(
+                "/api/approval-mode", json={"session_id": session_id, "enabled": False}
+            )
+        payload = res.json()
+        self.assertFalse(payload["ok"])
+        self.assertIn("等待人工审批", payload["error"])
+        self.assertTrue(session.approval_switch.enabled)
+        self.assertTrue(storage.get_session(session_id)["approval_required"])
+
+    def test_worker_reloads_persisted_switch_and_uses_shared_live_object(self):
+        session_id, session = self._new_session(True)
+        session.approval_switch.enabled = False  # 模拟线程/进程内旧缓存,应以数据库为准
+        seen: dict = {}
+
+        def fake_run_stream(*args, **kwargs):
+            seen["start"] = common_runtime.is_approval_required()
+            seen["shared"] = common_runtime._approval_switch.get() is session.approval_switch
+            # 模拟挂起处理完后用户关闭审批开关:同一轮后续工具应立即跟随
+            session.approval_switch.enabled = False
+            storage.set_approval_required(session_id, False)
+            seen["after_toggle"] = common_runtime.is_approval_required()
+            return False
+
+        session.lock.acquire()
+        events: queue.Queue = queue.Queue()
+        with mock.patch.object(
+            worker_module,
+            "pending_approval",
+            return_value={"id": "c1", "name": "bash", "args": {"cmd": "echo hi"}},
+        ), mock.patch.object(
+            worker_module, "run_stream", side_effect=fake_run_stream
+        ), mock.patch.object(storage, "prune_checkpoints"):
+            worker_module.agent_worker(session, events, None, approval="approve")
+        self.assertTrue(seen.get("start"))
+        self.assertTrue(seen.get("shared"))
+        self.assertFalse(seen.get("after_toggle"))
+
+    def test_central_approval_predicate_and_graph_gate(self):
+        token_on = set_approval_switch(ApprovalSwitch(True))
+        try:
+            for name in ("bash", "write", "edit", "job_start", "mcp__echo__ping"):
+                self.assertTrue(common_runtime.should_request_approval(name), name)
+            self.assertFalse(common_runtime.should_request_approval("read"))
+            for name in ("bash", "write", "edit", "job_start"):
+                state = {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            id=f"a-{name}",
+                            tool_calls=[
+                                {
+                                    "name": name,
+                                    "args": {},
+                                    "id": f"c-{name}",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+                with mock.patch.object(
+                    graph, "interrupt", side_effect=RuntimeError("approval-gate")
+                ) as gate:
+                    with self.assertRaisesRegex(RuntimeError, "approval-gate"):
+                        graph.tool_node(state)
+                    self.assertTrue(gate.called, name)
+        finally:
+            reset_approval_switch(token_on)
+        token_off = set_approval_switch(ApprovalSwitch(False))
+        try:
+            for name in ("bash", "write", "edit", "job_start", "mcp__echo__ping"):
+                self.assertFalse(common_runtime.should_request_approval(name), name)
+        finally:
+            reset_approval_switch(token_off)
 
 
 class SkillsDirTests(FeatureTestBase):

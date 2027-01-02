@@ -23,6 +23,7 @@ type Props = {
   approvalRequired: boolean;
   onToggleApproval: () => void;
   approvalPending: boolean;
+  approvalSaving?: boolean;
   evolution: boolean;
   onToggleEvolution: () => void;
   evolutionDisabled?: boolean;
@@ -104,11 +105,13 @@ export function HeaderBar(props: Props) {
             label="人工审批"
             enabled={props.approvalRequired}
             onToggle={props.onToggleApproval}
-            disabled={approvalPending}
+            disabled={approvalPending || props.approvalSaving}
             title={
               approvalPending
                 ? "请先批准或拒绝等待中的工具调用"
-                : props.sessionId
+                : props.approvalSaving
+                  ? "正在同步审批开关…"
+                  : props.sessionId
                   ? props.approvalRequired
                     ? "已开启:执行 bash / write / edit / job_start 前需要批准"
                     : "已关闭:工具直接执行,不弹审批"

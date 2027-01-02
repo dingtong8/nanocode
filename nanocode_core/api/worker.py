@@ -13,7 +13,14 @@ from langgraph.types import Command
 
 from nanocode_core import jobs, storage
 from nanocode_core.agent import agent as agent_graph, verify
-from nanocode_core.api.runtime import RECURSION_LIMIT, SESSIONS, SESSIONS_LOCK, Session, config_for
+from nanocode_core.api.runtime import (
+    RECURSION_LIMIT,
+    SESSIONS,
+    SESSIONS_LOCK,
+    Session,
+    config_for,
+    reload_approval_required,
+)
 from nanocode_core.api.snapshot import (
     context_brief,
     has_pending_work,
@@ -22,7 +29,6 @@ from nanocode_core.api.snapshot import (
     pending_approval,
 )
 from nanocode_core.common.runtime import (
-    ApprovalSwitch,
     reset_approval_switch,
     reset_event_sink,
     reset_evolution_mode,
@@ -266,17 +272,19 @@ def agent_worker(
     完整 token 输出都会写入 checkpoint 且不会丢失。
     user_message 为 None 时是"恢复"运行;compact_request 非 None 时是主动压缩;
     approval 为 "approve"/"reject" 时是回应人工审批挂起。
-    人工审批开关来自 session.approval_switch(运行中途翻转本轮即生效);若 checkpoint 里
-    已有待审批的挂起,则本次运行强制开启闸门——否则那个 resume 值没有 interrupt() 去
-    消费,用户的「拒绝」会被悄悄丢弃。
+    人工审批开关以后端会话持久化字段为准:每次 worker 启动/恢复前重新读取并刷新共享的
+    session.approval_switch,运行中途通过 /api/approval-mode 翻转同一个对象立即生效。
+    若 checkpoint 里已有待审批挂起,本次恢复必须保持闸门开启以消费 resume 值;该挂起
+    处理完后的同一轮后续工具调用仍实时跟随共享开关。
     """
+    reload_approval_required(session)
+    if pending_approval(session.session_id) is not None and not session.approval_switch.enabled:
+        # 极端不一致(如外部改库)下优先保证既有的 interrupt 能被消费,并把持久化字段修正回来
+        session.approval_switch.enabled = True
+        storage.set_approval_required(session.session_id, True)
     tokens = [
         set_stop_event(session.stop_event),
-        set_approval_switch(
-            ApprovalSwitch(True)
-            if pending_approval(session.session_id) is not None
-            else session.approval_switch
-        ),
+        set_approval_switch(session.approval_switch),
         set_reasoning_effort(session.reasoning_effort),
         set_workspace(session.workspace),
         # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)

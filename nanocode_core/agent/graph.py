@@ -22,14 +22,13 @@ from nanocode_core.agent.llm import llm_call
 from nanocode_core.agent.tools import tools, tools_by_name
 from nanocode_core.common.runtime import (
     evolution_mode,
-    is_approval_required,
     is_cancelled,
     review_mode,
+    should_request_approval,
     workspace,
 )
 from nanocode_core.safety import check_evolution_bash_command
 from nanocode_core.settings import (
-    APPROVAL_TOOLS,
     CANCELLED_TOOL_RESULT,
     MCP_APPROVAL_PREFIX,
     MAX_LLM_CALLS,
@@ -154,8 +153,7 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     # interrupt(),恢复时该调用直接拿到 approve/reject,不会重复弹窗)。
     # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门开启,
     # 否则那个 resume 值没有 interrupt() 去消费(见 api/worker.py)。
-    needs_approval = name in APPROVAL_TOOLS or mcp.is_mcp_tool(name)
-    if needs_approval and is_approval_required():
+    if should_request_approval(name):
         decision = interrupt(
             {
                 "reason": "approval",

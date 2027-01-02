@@ -63,10 +63,11 @@ export function useAppShell(store: ChatStore) {
           if (store.sessionIdRef.current !== id) return;
           store.applyTurns(detail.turns);
           store.applyDetail(detail);
+          // 轮询期间持续对齐待审批项:即使漏收 approval_request 也能补出弹窗
+          store.setApproval(detail.pending_approval ?? null);
           if (detail.status !== "running") {
             store.setRemoteRunning(false);
             store.setCanResume(detail.can_resume);
-            store.setApproval(detail.pending_approval ?? null);
             store.setBanner(null);
             void store.refreshSessions();
           }
@@ -76,6 +77,40 @@ export function useAppShell(store: ChatStore) {
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.remoteRunning, store.sessionId]);
+
+  // 审批请求补偿:网络重连/页面回到前台,或存在待恢复中断点但弹窗丢失时,
+  // 从会话详情重新对齐 pending_approval,避免“后端挂起但界面无弹窗”。
+  useEffect(() => {
+    const syncPending = () => {
+      const id = store.sessionIdRef.current;
+      if (!id || store.streaming) return;
+      fetchSession(id)
+        .then((detail) => {
+          if (store.sessionIdRef.current !== id || store.streaming) return;
+          if (detail.pending_approval) {
+            store.setApproval(detail.pending_approval);
+            store.setApprovalRequired(Boolean(detail.approval_required));
+          }
+        })
+        .catch(() => {});
+    };
+    const onVisible = () => {
+      if (!document.hidden) syncPending();
+    };
+    window.addEventListener("online", syncPending);
+    document.addEventListener("visibilitychange", onVisible);
+    let timer: number | null = null;
+    if (store.sessionId && !store.streaming && !store.approval && store.canResume) {
+      syncPending();
+      timer = window.setInterval(syncPending, 3000);
+    }
+    return () => {
+      window.removeEventListener("online", syncPending);
+      document.removeEventListener("visibilitychange", onVisible);
+      if (timer !== null) window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.sessionId, store.streaming, store.approval, store.canResume]);
 
   // 侧栏里有后台运行的会话时,定时刷新列表状态
   useEffect(() => {

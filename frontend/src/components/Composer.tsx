@@ -109,7 +109,7 @@ export function Composer(props: Props) {
             }}
             onCompositionStart={() => {
               setComposing(true);
-              completion.dismiss();
+              completion.clear();
             }}
             onCompositionEnd={(e) => {
               setComposing(false);

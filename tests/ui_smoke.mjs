@@ -70,12 +70,39 @@ async function main() {
     "isComposing",
     "setSelectionRange",
     "useLayoutEffect",
+    "completion.clear",
   ];
   const imeMissing = imeNeedles.filter((needle) => !composerText.includes(needle));
   record(
     "Composer guards IME composition and restores cursor after accept",
     composerText.length > 0 && imeMissing.length === 0,
     imeMissing.length ? `missing: ${imeMissing.join(", ")}` : "composition + cursor hooks present",
+  );
+
+  const readFrontend = (...parts) => {
+    const file = path.join(frontend, "src", ...parts);
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  };
+  const sessionsText = readFrontend("hooks", "useSessions.ts");
+  const apiText = readFrontend("api.ts");
+  const shellText = readFrontend("hooks", "useAppShell.ts");
+  const approvalNeedles = [
+    [sessionsText, "setApprovalMode(id, next)"],
+    [sessionsText, "saved.approval_required"],
+    [sessionsText, "store.setApprovalRequired(previous)"],
+    [sessionsText, "切换审批开关失败"],
+    [apiText, "data.ok === false"],
+    [shellText, "pending_approval"],
+    [shellText, "online"],
+    [shellText, "visibilitychange"],
+  ];
+  const approvalMissing = approvalNeedles
+    .filter(([source, needle]) => !source.includes(needle))
+    .map(([, needle]) => needle);
+  record(
+    "approval switch syncs with backend and reconciles pending approval",
+    approvalMissing.length === 0,
+    approvalMissing.length ? `missing: ${approvalMissing.join(", ")}` : "sync + reconcile hooks present",
   );
 
   const chunks = fs.existsSync(assetsDir)

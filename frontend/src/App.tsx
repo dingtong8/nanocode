@@ -119,6 +119,7 @@ export default function App() {
           approvalRequired={store.approvalRequired}
           onToggleApproval={() => void sessions.toggleApproval()}
           approvalPending={store.approval !== null}
+          approvalSaving={sessions.approvalSaving}
           evolution={store.evolution}
           onToggleEvolution={() => void sessions.toggleEvolution()}
           evolutionDisabled={store.streaming || store.remoteRunning}

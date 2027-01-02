@@ -9,7 +9,13 @@ from langchain.messages import HumanMessage, SystemMessage
 
 from nanocode_core import storage
 from nanocode_core.agent import llm, review, verify as verify_checks
-from nanocode_core.api.runtime import SESSIONS, SESSIONS_LOCK, Session, get_session
+from nanocode_core.api.runtime import (
+    SESSIONS,
+    SESSIONS_LOCK,
+    Session,
+    get_session,
+    reload_approval_required,
+)
 from nanocode_core.api.schemas import (
     ApproveRequest,
     ChatRequest,
@@ -147,9 +153,14 @@ def chat(req: ChatRequest):
         return conflict_response()
     events: queue.Queue = queue.Queue()
     try:
-        # 人工审批开关 / 思考强度 / 工作区:请求里带了就以它为准,没有就沿用会话当前值
-        if req.approval_required is not None:
-            session.approval_switch.enabled = bool(req.approval_required)
+        # 人工审批开关以后端会话持久化字段为唯一真源:已有会话忽略请求里的旧值并重新读取,
+        # 只有新会话首条消息才接受请求体给出的初始开关。
+        is_new_session = storage.get_session(session_id) is None
+        if is_new_session:
+            if req.approval_required is not None:
+                session.approval_switch.enabled = bool(req.approval_required)
+        else:
+            reload_approval_required(session)
         if req.reasoning_effort:
             session.reasoning_effort = (
                 req.reasoning_effort
@@ -162,7 +173,14 @@ def chat(req: ChatRequest):
         # 斜杠命令:/review 只读审查; /verify [--with-ui] 普通模式独立验收
         is_review, _ = review.parse_review_command(message)
         is_verify, verify_ui = verify_checks.parse_verify_command(message)
-        # 落库:不存在则新建(标题取首条消息),存在则刷新 updated_at
+        # 先确保会话行存在并持久化本轮设置,再启动 worker(worker 启动时会重新读取审批字段)
+        storage.touch_session(session_id, message=message, status=storage.STATUS_RUNNING)
+        if is_new_session:
+            # 已有会话的审批字段已由 /api/approval-mode 持久化,这里不再回写以免并发覆盖
+            storage.set_approval_required(session_id, session.approval_switch.enabled)
+        storage.set_reasoning_effort(session_id, session.reasoning_effort)
+        storage.set_workspace(session_id, session.workspace)
+        storage.set_evolution(session_id, session.evolution)
         spawn_worker_locked(
             session,
             events,
@@ -173,11 +191,6 @@ def chat(req: ChatRequest):
             verify_request=is_verify,
             verify_ui=verify_ui,
         )
-        # 新会话的默认值在建库时写入,这里把最终状态同步到库里(新建/更新都生效)
-        storage.set_approval_required(session_id, session.approval_switch.enabled)
-        storage.set_reasoning_effort(session_id, session.reasoning_effort)
-        storage.set_workspace(session_id, session.workspace)
-        storage.set_evolution(session_id, session.evolution)
     except Exception as err:
         if session.lock.locked():
             session.lock.release()

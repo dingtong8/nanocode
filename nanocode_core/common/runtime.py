@@ -9,7 +9,13 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from nanocode_core.settings import DEFAULT_CWD, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS
+from nanocode_core.settings import (
+    APPROVAL_TOOLS,
+    DEFAULT_CWD,
+    DEFAULT_REASONING_EFFORT,
+    MCP_APPROVAL_PREFIX,
+    REASONING_EFFORTS,
+)
 
 # 停止信号:工具执行期间轮询它,从而实现真正的取消;CLI 不设置(始终为 None)
 _stop_event: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
@@ -101,6 +107,17 @@ def is_approval_required() -> bool:
     switch = _approval_switch.get()
     # 没设置开关(命令行)时保持询问;web 端会显式设置开关对象
     return True if switch is None else switch.enabled
+
+
+def tool_requires_approval(tool_name: str) -> bool:
+    """工具本身是否属于必须人工审批的范围(bash/write/edit/job_start 与 MCP 动态工具)。"""
+    name = str(tool_name or "")
+    return name in APPROVAL_TOOLS or name.startswith(MCP_APPROVAL_PREFIX)
+
+
+def should_request_approval(tool_name: str) -> bool:
+    """审批弹窗的唯一判断入口:工具在审批范围内且当前会话开关开启。"""
+    return tool_requires_approval(tool_name) and is_approval_required()
 
 
 # ------------------------------------------------------------- 思考强度

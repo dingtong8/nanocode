@@ -21,6 +21,7 @@ export function useSessions(
   scrollToBottom: () => void,
 ) {
   const [showWorkspace, setShowWorkspace] = useState(false);
+  const [approvalSaving, setApprovalSaving] = useState(false);
 
   /** 开启全新会话:先让后台停止,再断开前端流 */
   const newSession = async () => {
@@ -121,21 +122,27 @@ export function useSessions(
     }
   };
 
-  /** 切换人工审批开关(会话级,立即生效——本轮也生效) */
+  /** 切换人工审批开关(会话级,立即生效——本轮也生效;以后端确认值为准) */
   const toggleApproval = async () => {
     const id = store.sessionIdRef.current;
-    const next = !store.approvalRequired;
+    const previous = store.approvalRequired;
+    const next = !previous;
     // 还没有会话(首条消息未发出)时只改本地状态,发消息时随 /api/chat 一起带上
     if (!id) {
       store.setApprovalRequired(next);
       return;
     }
-    store.setApprovalRequired(next); // 乐观更新,失败再回滚
+    if (approvalSaving) return;
+    store.setApprovalRequired(next); // 乐观更新,失败回滚
+    setApprovalSaving(true);
     try {
-      await setApprovalMode(id, next);
+      const saved = await setApprovalMode(id, next);
+      store.setApprovalRequired(Boolean(saved.approval_required));
     } catch (err) {
-      store.setApprovalRequired(!next);
+      store.setApprovalRequired(previous);
       store.setBanner(`切换审批开关失败: ${(err as Error).message}`);
+    } finally {
+      setApprovalSaving(false);
     }
   };
 
@@ -196,6 +203,7 @@ export function useSessions(
     showWorkspace,
     setShowWorkspace,
     toggleApproval,
+    approvalSaving,
     toggleEvolution,
     changeReasoning,
     forkFrom,

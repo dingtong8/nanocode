@@ -58,5 +58,8 @@ export function useInputCompletion(input: string, enabled: boolean, context: str
     setSuggestion(null);
   };
 
-  return { text, accept, dismiss };
+  /** IME 组合开始等场景:只清掉当前 ghost,不把输入记为已 Esc 忽略(组合结束后可恢复) */
+  const clear = () => setSuggestion(null);
+
+  return { text, accept, dismiss, clear };
 }

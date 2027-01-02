@@ -115,8 +115,8 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as T & { error?: string };
-  if (data.error) throw new Error(data.error);
+  const data = (await res.json()) as T & { error?: string; ok?: boolean };
+  if (data.error || data.ok === false) throw new Error(data.error || "请求失败");
   return data;
 }
 
@@ -255,9 +255,15 @@ export async function listDirs(
   return { path: data.path ?? path, parent: data.parent ?? "", dirs: data.dirs ?? [] };
 }
 
-/** 切换会话的人工审批开关(立即生效,本轮也生效) */
-export async function setApprovalMode(sessionId: string, enabled: boolean): Promise<void> {
-  await postJson("/api/approval-mode", { session_id: sessionId, enabled });
+/** 切换会话的人工审批开关(立即生效,本轮也生效;返回后端确认的权威值) */
+export async function setApprovalMode(
+  sessionId: string,
+  enabled: boolean,
+): Promise<{ ok: boolean; approval_required: boolean }> {
+  return postJson<{ ok: boolean; approval_required: boolean }>("/api/approval-mode", {
+    session_id: sessionId,
+    enabled,
+  });
 }
 
 /** 切换会话的自进化模式(与人工审批开关独立,持久化) */

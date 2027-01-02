@@ -90,9 +90,10 @@ nanocode_core/storage/ (SQLite)
 
 `bash` / `write` / `edit` / `job_start` 会改动文件或执行命令，可以要求**先由用户批准才能执行**；只读工具（`read` / `grep` / `glob` / `web_search` / `web_fetch` / `todo`）永远不审批。要审批的工具由 `settings.APPROVAL_TOOLS` 定义。
 
-- 顶栏的「人工审批」开关是**会话级**的，状态存在 `sessions.approval_required`；
+- 顶栏的「人工审批」开关是**会话级**的，以后端持久化字段 `sessions.approval_required` 为唯一真源；
 - **默认关闭**（`storage.DEFAULT_APPROVAL = False`），新会话直接执行，不弹窗；
-- 打开后**立即生效且本轮生效**：开关对象被正在运行的 worker 共享，翻转后下一个工具调用就走新策略；
+- 打开后**立即生效且本轮生效**：worker 启动/恢复前从会话记录重新读取开关，并共享同一个 `session.approval_switch` 对象，翻转后下一个工具调用就走新策略；已有会话的 `/api/chat` 请求体旧开关值不会覆盖后端真源；
+- 前端切换开关会等待 `/api/approval-mode` 返回确认值并以它为准，失败时回滚 UI 并提示；轮询、网络重连或页面回到前台时会从会话详情补齐 `pending_approval`，避免漏收审批事件导致无弹窗；
 - 持久化在 SQLite，重开会话 / 重启服务后保持；
 - 有待审批的工具调用时不允许关闭（前端置灰、后端也会拒绝）；
 - 命令行模式始终逐个 `[y/N]` 询问；
@@ -102,7 +103,7 @@ nanocode_core/storage/ (SQLite)
 - 审批挂起点同样存在 SQLite checkpoint 里：刷新页面、重启服务后仍能看到并处理待审批，`GET /api/sessions/{id}` 的 `pending_approval` 字段就是它；
 - 一批里有多个审批工具时逐个询问；每次新的调用都会重新询问（审批结论不会被记住）；
 - 待审批时也可以直接发新消息（前端会确认），等于放弃这次审批，挂起的工具调用不会执行；
-- **安全约束**：checkpoint 里已有待审批挂起时，`/api/approve` 与 `/api/resume` 的这次运行一定强制开启闸门，保证已经记录的决定被消费。
+- **安全约束**：checkpoint 里已有待审批挂起时，恢复运行必须消费该 interrupt；worker 会重新读取持久化开关，若极端不一致则以挂起优先修正为开启，待审批处理完后的同一轮后续工具仍实时跟随共享开关。
 
 ## 持久化
 

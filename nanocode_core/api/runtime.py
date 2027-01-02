@@ -61,6 +61,14 @@ def get_session(session_id: str) -> tuple[str, Session]:
         return session_id, session
 
 
+def reload_approval_required(session: Session) -> bool:
+    """以后端会话持久化字段为准刷新进程内审批开关(worker 启动/恢复前调用)。"""
+    meta = storage.get_session(session.session_id)
+    if meta is not None:
+        session.approval_switch.enabled = bool(meta["approval_required"])
+    return bool(session.approval_switch.enabled)
+
+
 def session_workspace(session_id: str) -> str:
     """会话实际使用的工作区(空值回落到默认工作区)。"""
     meta = storage.get_session(session_id)
