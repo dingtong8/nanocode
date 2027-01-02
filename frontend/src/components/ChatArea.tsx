@@ -2,12 +2,12 @@
 
 import { memo, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import hljs from "highlight.js/lib/common";
 import rehypeHighlight from "rehype-highlight";
 import remarkGfm from "remark-gfm";
 import ReactMarkdown from "react-markdown";
 import "highlight.js/styles/github.css";
 import type { ToolPart, Turn } from "../types";
+import { highlightForPath } from "../utils/highlight";
 
 type Props = {
   turns: Turn[];
@@ -200,40 +200,7 @@ const TOOL_ICONS: Record<string, string> = {
   load_skill: "🧩",
 };
 
-/** 文件扩展名 → highlight.js 语言(只映射常用类型,未知/不支持的回退纯文本) */
-const EXT_LANGUAGES: Record<string, string> = {
-  py: "python",
-  pyi: "python",
-  ts: "typescript",
-  tsx: "typescript",
-  js: "javascript",
-  jsx: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  json: "json",
-  css: "css",
-  html: "xml",
-  htm: "xml",
-  xml: "xml",
-  svg: "xml",
-  md: "markdown",
-  sh: "bash",
-  bash: "bash",
-  ps1: "powershell",
-  yml: "yaml",
-  yaml: "yaml",
-  toml: "ini",
-  java: "java",
-  go: "go",
-  rs: "rust",
-  c: "c",
-  h: "c",
-  cpp: "cpp",
-  hpp: "cpp",
-  sql: "sql",
-};
-
-/** 文件类工具结果按参数里的文件扩展名高亮(复用项目已有的 highlight.js) */
+/** 文件类工具结果按参数里的文件扩展名高亮(复用共享的 highlight.js 工具) */
 function highlightToolResult(
   result: string,
   toolName: string,
@@ -242,16 +209,7 @@ function highlightToolResult(
   if (!["read", "write", "edit"].includes(toolName)) return null;
   const path = args.path;
   if (typeof path !== "string") return null;
-  const dot = path.lastIndexOf(".");
-  if (dot < 0) return null;
-  const ext = path.slice(dot + 1).toLowerCase();
-  const language = EXT_LANGUAGES[ext];
-  if (!language || !hljs.getLanguage(language)) return null;
-  try {
-    return hljs.highlight(result, { language, ignoreIllegals: true }).value;
-  } catch {
-    return null;
-  }
+  return highlightForPath(result, path);
 }
 
 /** 精简模式:把连续的工具调用折叠成一个可展开分组 */

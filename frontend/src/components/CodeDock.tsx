@@ -1,9 +1,11 @@
-/** CodeDock:右侧代码面板(懒加载)—— 文件树 + 文本编辑 + 保存 + Python 符号补全。 */
+/** CodeDock:右侧代码面板(懒加载)—— 文件树(含隐藏文件)+ 高亮编辑 + 保存 + Python 符号补全。 */
 
-import { useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { CodeTreeEntry } from "../api";
 import { useCodePanel } from "../hooks/useCodePanel";
+import type { TreeMeta } from "../hooks/useCodePanel";
+import { highlightText, languageForPath } from "../utils/highlight";
 
 type Props = {
   workspace: string;
@@ -15,13 +17,33 @@ type Props = {
 export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
   const panel = useCodePanel(workspace);
   const [width, setWidth] = useState(520);
+  const [showHidden, setShowHidden] = useState(true);
   const [word, setWord] = useState("");
   const suppressRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLPreElement>(null);
+
+  // 编辑时高亮延后到低优先级更新,不阻塞输入;内容/路径不变时 useMemo 不重复解析
+  const deferredContent = useDeferredValue(panel.content);
+  const language = useMemo(() => languageForPath(panel.selected), [panel.selected]);
+  const highlighted = useMemo(() => {
+    // 末尾换行补一个空格,让高亮层高度与 textarea 的末尾空行一致
+    const source = deferredContent.endsWith("\n") ? deferredContent + " " : deferredContent;
+    return highlightText(source, language);
+  }, [deferredContent, language]);
 
   useEffect(() => {
     onDirtyChange(panel.dirty);
   }, [panel.dirty, onDirtyChange]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    const pre = highlightRef.current;
+    if (el && pre) {
+      pre.scrollTop = el.scrollTop;
+      pre.scrollLeft = el.scrollLeft;
+    }
+  }, [panel.content, panel.selected, highlighted]);
 
   const suggestions =
     panel.isPython && word.length >= 1
@@ -29,6 +51,10 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
           .filter((symbol) => symbol.startsWith(word) && symbol !== word)
           .slice(0, 8)
       : [];
+  const rootMeta = panel.treeMeta[""];
+  const rootVisibleCount = showHidden
+    ? panel.rootEntries.length
+    : panel.rootEntries.filter((entry) => !entry.name.startsWith(".")).length;
 
   // 面板左缘拖动调整宽度(限制在合理范围内,避免把聊天区挤没)
   const startResize = (e: ReactPointerEvent) => {
@@ -50,6 +76,13 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
   const requestClose = () => {
     if (panel.dirty && !window.confirm("当前文件有未保存修改，确定关闭代码面板？")) return;
     onClose();
+  };
+
+  const syncHighlightScroll = (el: HTMLTextAreaElement) => {
+    const pre = highlightRef.current;
+    if (!pre) return;
+    pre.scrollTop = el.scrollTop;
+    pre.scrollLeft = el.scrollLeft;
   };
 
   const updateWord = (el: HTMLTextAreaElement) => {
@@ -102,6 +135,7 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
         const end = el.selectionEnd;
         const next = el.value.slice(0, start) + "  " + el.value.slice(end);
         panel.editContent(next);
+        suppressRef.current = true;
         window.requestAnimationFrame(() => el.setSelectionRange(start + 2, start + 2));
       }
     }
@@ -134,22 +168,44 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
 
       <div className="codedock-body">
         <div className="codedock-tree">
+          <div className="codedock-tree-toolbar">
+            <label
+              className="codedock-hidden-toggle"
+              title="显示以 . 开头的文件和目录（如 .env、.gitignore）"
+            >
+              <input
+                type="checkbox"
+                checked={showHidden}
+                onChange={(e) => setShowHidden(e.target.checked)}
+              />
+              <span>显示隐藏文件</span>
+            </label>
+          </div>
           {panel.treeError && <div className="codedock-tree-error">{panel.treeError}</div>}
           {panel.treeLoading && panel.rootEntries.length === 0 && (
             <div className="codedock-empty">读取中…</div>
           )}
-          {!panel.treeLoading && !panel.treeError && panel.rootEntries.length === 0 && (
-            <div className="codedock-empty">这个目录是空的</div>
+          {!panel.treeLoading && !panel.treeError && rootVisibleCount === 0 && (
+            <div className="codedock-empty">
+              {panel.rootEntries.length > 0 ? "没有可见文件（已隐藏点文件）" : "这个目录是空的"}
+            </div>
           )}
           <TreeNodes
             entries={panel.rootEntries}
             depth={0}
+            showHidden={showHidden}
             expanded={panel.expanded}
             childrenMap={panel.children}
+            treeMeta={panel.treeMeta}
             selected={panel.selected}
             onToggleDir={(path) => void panel.toggleDir(path)}
             onOpenFile={(path) => void panel.openFile(path)}
           />
+          {rootMeta?.truncated && (
+            <div className="codedock-tree-note">
+              仅显示前 {panel.rootEntries.length} 项（共 {rootMeta.total} 项）
+            </div>
+          )}
         </div>
 
         <div className="codedock-editor-pane">
@@ -184,6 +240,9 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
             <div className="codedock-file-error">{panel.fileError}</div>
           ) : panel.selected ? (
             <div className="codedock-editor-wrap">
+              <pre className="codedock-highlight hljs" aria-hidden="true" ref={highlightRef}>
+                <code dangerouslySetInnerHTML={{ __html: highlighted }} />
+              </pre>
               <textarea
                 ref={textareaRef}
                 className="codedock-editor"
@@ -195,6 +254,7 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
                   panel.editContent(e.target.value);
                   updateWord(e.currentTarget);
                 }}
+                onScroll={(e) => syncHighlightScroll(e.currentTarget)}
                 onKeyDown={onKeyDown}
                 onKeyUp={(e) => updateWord(e.currentTarget)}
                 onClick={(e) => updateWord(e.currentTarget)}
@@ -231,22 +291,28 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
 type TreeProps = {
   entries: CodeTreeEntry[];
   depth: number;
+  showHidden: boolean;
   expanded: Record<string, boolean>;
   childrenMap: Record<string, CodeTreeEntry[]>;
+  treeMeta: Record<string, TreeMeta>;
   selected: string;
   onToggleDir: (path: string) => void;
   onOpenFile: (path: string) => void;
 };
 
-/** 文件树节点(目录展开时懒加载子项) */
+/** 文件树节点(目录展开时懒加载子项;点文件默认由 showHidden 控制显示/隐藏) */
 function TreeNodes(props: TreeProps) {
-  const { entries, depth, expanded, childrenMap, selected } = props;
+  const { entries, depth, showHidden, expanded, childrenMap, treeMeta, selected } = props;
+  const visible = showHidden
+    ? entries
+    : entries.filter((entry) => !entry.name.startsWith("."));
   return (
     <>
-      {entries.map((entry) => {
+      {visible.map((entry) => {
         const isDir = entry.type === "dir";
         const open = isDir && Boolean(expanded[entry.path]);
         const nested = isDir && open ? childrenMap[entry.path] : undefined;
+        const meta = treeMeta[entry.path];
         return (
           <div key={entry.path} className="codedock-node">
             <button
@@ -278,6 +344,11 @@ function TreeNodes(props: TreeProps) {
             )}
             {isDir && open && nested && nested.length > 0 && (
               <TreeNodes {...props} entries={nested} depth={depth + 1} />
+            )}
+            {isDir && open && nested && meta?.truncated && (
+              <div className="codedock-tree-note" style={{ paddingLeft: 20 + depth * 14 }}>
+                仅显示前 {nested.length} 项（共 {meta.total} 项）
+              </div>
             )}
           </div>
         );

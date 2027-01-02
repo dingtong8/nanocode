@@ -385,16 +385,25 @@ async function codeJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
-/** 列出工作区内某目录的子目录与文件(文件树) */
+/** 列出工作区内某目录的子目录与文件(文件树;含点文件,过多时 truncated=true) */
 export async function fetchCodeTree(
   workspace: string,
   path = "",
-): Promise<{ path: string; entries: CodeTreeEntry[] }> {
+): Promise<{ path: string; entries: CodeTreeEntry[]; truncated: boolean; total: number }> {
   const query = `workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`;
-  const data = await codeJson<{ path?: string; entries?: CodeTreeEntry[] }>(
-    `/api/code/tree?${query}`,
-  );
-  return { path: data.path ?? path, entries: data.entries ?? [] };
+  const data = await codeJson<{
+    path?: string;
+    entries?: CodeTreeEntry[];
+    truncated?: boolean;
+    total?: number;
+  }>(`/api/code/tree?${query}`);
+  const entries = data.entries ?? [];
+  return {
+    path: data.path ?? path,
+    entries,
+    truncated: Boolean(data.truncated),
+    total: data.total ?? entries.length,
+  };
 }
 
 /** 读取工作区内的文本文件(过大/二进制会返回可读错误) */

@@ -4,9 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchCodeTree, fetchPythonSymbols, readCodeFile, saveCodeFile } from "../api";
 import type { CodeTreeEntry } from "../api";
 
+export type TreeMeta = { truncated: boolean; total: number };
+
 export function useCodePanel(workspace: string) {
   const [rootEntries, setRootEntries] = useState<CodeTreeEntry[]>([]);
   const [children, setChildren] = useState<Record<string, CodeTreeEntry[]>>({});
+  const [treeMeta, setTreeMeta] = useState<Record<string, TreeMeta>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [treeError, setTreeError] = useState<string | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
@@ -31,6 +34,10 @@ export function useCodePanel(workspace: string) {
     try {
       const result = await fetchCodeTree(workspace, "");
       setRootEntries(result.entries);
+      setTreeMeta((cur) => ({
+        ...cur,
+        "": { truncated: result.truncated, total: result.total },
+      }));
     } catch (err) {
       setTreeError((err as Error).message);
       setRootEntries([]);
@@ -43,6 +50,7 @@ export function useCodePanel(workspace: string) {
   useEffect(() => {
     setExpanded({});
     setChildren({});
+    setTreeMeta({});
     setSelected("");
     setContent("");
     setSavedContent("");
@@ -63,6 +71,10 @@ export function useCodePanel(workspace: string) {
     try {
       const result = await fetchCodeTree(workspace, path);
       setChildren((cur) => ({ ...cur, [path]: result.entries }));
+      setTreeMeta((cur) => ({
+        ...cur,
+        [path]: { truncated: result.truncated, total: result.total },
+      }));
     } catch (err) {
       setTreeError((err as Error).message);
     }
@@ -140,6 +152,7 @@ export function useCodePanel(workspace: string) {
   return {
     rootEntries,
     children,
+    treeMeta,
     expanded,
     treeError,
     treeLoading,

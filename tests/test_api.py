@@ -19,7 +19,7 @@ from langchain.messages import AIMessage, ToolMessage
 
 from nanocode_core import config
 from nanocode_core.agent import skills
-from nanocode_core.api import routes_chat
+from nanocode_core.api import routes_chat, routes_code
 from nanocode_core.api.app import app
 from nanocode_core.api.worker import emit_tool_ends
 from nanocode_core.settings import STREAM_TOOL_RESULT_MAX_CHARS
@@ -120,6 +120,9 @@ class CodeEndpointTests(ApiTestBase):
             encoding="utf-8",
         )
         (self.ws / "sub" / "note.txt").write_text("hello", encoding="utf-8")
+        (self.ws / ".env").write_text("SECRET=1", encoding="utf-8")
+        (self.ws / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
+        (self.ws / ".git").mkdir()
         (self.ws / "big.txt").write_bytes(b"x" * (1024 * 1024 + 10))
         (self.ws / "bin.dat").write_bytes(b"\x00\x01abc")
 
@@ -127,8 +130,13 @@ class CodeEndpointTests(ApiTestBase):
         res = self.client.get("/api/code/tree", params={"workspace": str(self.ws)}).json()
         self.assertTrue(res["ok"])
         names = [entry["name"] for entry in res["entries"]]
-        self.assertEqual(set(names), {"hello.py", "sub", "big.txt", "bin.dat"})
+        self.assertEqual(
+            set(names),
+            {"hello.py", "sub", "big.txt", "bin.dat", ".env", ".gitignore", ".git"},
+        )
         self.assertEqual(res["entries"][0]["type"], "dir")  # 目录排前面
+        self.assertFalse(res["truncated"])
+        self.assertEqual(res["total"], 7)
 
         res = self.client.get(
             "/api/code/tree", params={"workspace": str(self.ws), "path": "sub"}
@@ -148,6 +156,33 @@ class CodeEndpointTests(ApiTestBase):
         ).json()
         self.assertTrue(saved["ok"])
         self.assertEqual((self.ws / "hello.py").read_text(encoding="utf-8"), "x = 1\n")
+
+    def test_tree_truncates_large_directories(self):
+        many = self.ws / "many"
+        many.mkdir()
+        for index in range(6):
+            (many / f"f{index}.txt").write_text("x", encoding="utf-8")
+        with mock.patch.object(routes_code, "CODE_TREE_MAX_ENTRIES", 3):
+            res = self.client.get(
+                "/api/code/tree", params={"workspace": str(self.ws), "path": "many"}
+            ).json()
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["truncated"])
+        self.assertEqual(res["total"], 6)
+        self.assertEqual(len(res["entries"]), 3)
+
+    def test_hidden_file_can_be_read_and_saved(self):
+        res = self.client.get(
+            "/api/code/file", params={"workspace": str(self.ws), "path": ".env"}
+        ).json()
+        self.assertTrue(res["ok"])
+        self.assertIn("SECRET=1", res["content"])
+        saved = self.client.post(
+            "/api/code/file",
+            json={"workspace": str(self.ws), "path": ".env", "content": "SECRET=2\n"},
+        ).json()
+        self.assertTrue(saved["ok"])
+        self.assertEqual((self.ws / ".env").read_text(encoding="utf-8"), "SECRET=2\n")
 
     def test_path_traversal_and_missing_file_rejected(self):
         res = self.client.get(
@@ -205,6 +240,15 @@ class CodeEndpointTests(ApiTestBase):
         self.assertEqual(
             res["skills"], [{"name": "demo", "description": "Demo skill"}]
         )
+
+    def test_skills_endpoint_empty_when_missing(self):
+        empty_ws = self.tmp / "empty_ws"
+        empty_ws.mkdir()
+        empty_project = self.tmp / "empty_project_skills"
+        with mock.patch.object(skills, "PROJECT_SKILLS_DIR", str(empty_project)):
+            res = self.client.get("/api/skills", params={"workspace": str(empty_ws)}).json()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["skills"], [])
 
 
 class StreamGuardTests(unittest.TestCase):

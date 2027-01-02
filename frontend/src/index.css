@@ -2480,6 +2480,39 @@ body {
   background: var(--panel);
 }
 
+.codedock-tree-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+  padding: 2px 6px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.codedock-hidden-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.codedock-hidden-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.codedock-tree-note {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--muted);
+  padding: 3px 8px;
+  font-style: italic;
+}
+
 .codedock-tree-error,
 .codedock-file-error {
   font-size: 12px;
@@ -2616,9 +2649,41 @@ body {
   flex: 1;
   min-height: 0;
   display: flex;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* 高亮层在 textarea 下方:同字体/内边距/行高,随 textarea 滚动同步 */
+.codedock-highlight.hljs {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 12px;
+  border: none;
+  border-radius: 0;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+  pointer-events: none;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.codedock-highlight code {
+  display: block;
+  font-family: inherit;
+  font-size: inherit;
+  background: none;
+  padding: 0;
+  white-space: pre;
 }
 
 .codedock-editor {
+  position: relative;
+  z-index: 1;
   flex: 1;
   width: 100%;
   min-height: 0;
@@ -2632,8 +2697,14 @@ body {
   white-space: pre;
   overflow: auto;
   tab-size: 2;
-  background: var(--bg);
-  color: var(--text);
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--text);
+}
+
+.codedock-editor::selection {
+  background: rgba(9, 105, 218, 0.22);
 }
 
 .codedock-suggest {

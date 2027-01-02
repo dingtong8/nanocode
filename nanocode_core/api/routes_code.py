@@ -16,8 +16,8 @@ from nanocode_core.settings import (
     CODE_MAX_FILE_BYTES,
     CODE_MAX_SAVE_BYTES,
     CODE_SYMBOL_LIMIT,
+    CODE_TREE_MAX_ENTRIES,
     DEFAULT_CWD,
-    IGNORE_DIRS,
 )
 
 router = APIRouter()
@@ -45,7 +45,11 @@ def _relative(target: Path, workspace: str) -> str:
 # ---------------------------------------------------------------- 文件树
 @router.get("/api/code/tree")
 def code_tree(workspace: str = "", path: str = ""):
-    """列出一个目录下的子目录与文件(跳过 IGNORE_DIRS 与隐藏项),给 CodeDock 文件树用。"""
+    """列出一个目录下的全部子目录与文件(含 .env/.gitignore 等点文件),给 CodeDock 文件树用。
+
+    后端不做隐藏项过滤,由前端决定显示/隐藏;条目过多时只返回前 CODE_TREE_MAX_ENTRIES 项
+    并带 truncated 标记,避免超大目录一次返回上万条路径卡死前端。
+    """
     ws, error = _resolve_workspace(workspace)
     if error:
         return {"ok": False, "error": error}
@@ -62,16 +66,13 @@ def code_tree(workspace: str = "", path: str = ""):
 
     entries = []
     for child in children:
-        name = child.name
-        if name in IGNORE_DIRS or name.startswith("."):
-            continue
         try:
             is_dir = child.is_dir()
             size = None if is_dir else child.stat().st_size
         except OSError:
             continue
         entry: dict = {
-            "name": name,
+            "name": child.name,
             "path": _relative(child, ws),
             "type": "dir" if is_dir else "file",
         }
@@ -79,7 +80,18 @@ def code_tree(workspace: str = "", path: str = ""):
             entry["size"] = size
         entries.append(entry)
     entries.sort(key=lambda item: (item["type"] != "dir", item["name"].lower()))
-    return {"ok": True, "workspace": ws, "path": _relative(root, ws), "entries": entries}
+    total = len(entries)
+    truncated = total > CODE_TREE_MAX_ENTRIES
+    if truncated:
+        entries = entries[:CODE_TREE_MAX_ENTRIES]
+    return {
+        "ok": True,
+        "workspace": ws,
+        "path": _relative(root, ws),
+        "entries": entries,
+        "truncated": truncated,
+        "total": total,
+    }
 
 
 # ---------------------------------------------------------------- 读 / 写

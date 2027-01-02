@@ -54,6 +54,7 @@ SKILL_BODY_MAX_BYTES = 32 * 1024  # load_skill 返回的 SKILL.md 正文字节�
 CODE_MAX_FILE_BYTES = 1024 * 1024  # 可打开/编辑的单文件上限(1 MiB)
 CODE_MAX_SAVE_BYTES = 2 * 1024 * 1024  # 保存请求内容上限(UTF-8 字节)
 CODE_SYMBOL_LIMIT = 200  # Python 符号补全返回的符号数上限
+CODE_TREE_MAX_ENTRIES = 500  # 单次列目录返回的最大条目数(超出截断并标记 truncated)
 
 # 输入框 AI 补全(ghost text):独立轻量请求,不进入聊天历史/Agent loop
 COMPLETION_INPUT_MAX_CHARS = 2048  # 输入草稿截断上限

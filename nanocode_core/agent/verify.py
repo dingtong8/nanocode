@@ -172,12 +172,18 @@ def run_verify(
     project_root: str | None = None,
     python_cmd: list[str] | None = None,
     run_evals: bool = True,
+    with_ui: bool = False,
+    with_acceptance: bool | None = None,
 ) -> dict:
     """执行一次确认/提交或回滚,返回 verify 结果字典。
 
     status: clean / committed / rolled_back / blocked / skipped
     strict=True 是自进化模式:工作区开始时就不 clean 直接 blocked;
     strict=False 是日常模式:同样不 commit/reset,但只跳过并提示,不阻断对话。
+
+    with_acceptance:提交成功后运行 web_smoke(可选 with_ui 追加 ui_smoke)。
+    默认只在真实项目根的完整验证(run_evals=True)时自动执行;验收失败只记录在
+    result["acceptance"],不会触发回滚(交给用户/上级流程决定)。
     """
     root = project_root or PROJECT_ROOT
     if not is_project_root(cwd, root):
@@ -275,12 +281,44 @@ def run_verify(
         )
 
     code, out = _git(["rev-parse", "--short", "HEAD"], cwd)
-    return {
+    result = {
         "status": "committed",
         "commit": out.strip() if code == 0 else "",
         "message": message,
         "changed": changed,
     }
+    if with_acceptance is None:
+        with_acceptance = bool(run_evals) and Path(root).resolve() == Path(PROJECT_ROOT).resolve()
+    if with_acceptance:
+        from nanocode_core.agent.acceptance import run_acceptance
+
+        try:
+            result["acceptance"] = run_acceptance(with_ui=with_ui, project_root=root)
+        except Exception as err:
+            result["acceptance"] = {
+                "ok": False,
+                "checks": [
+                    {
+                        "name": "acceptance",
+                        "ok": False,
+                        "detail": f"{type(err).__name__}: {err}",
+                    }
+                ],
+            }
+    return result
+
+
+def _acceptance_failure(result: dict) -> str:
+    """验收失败时的简短提示(不含会触发回滚的逻辑)。"""
+    acceptance = result.get("acceptance")
+    if not isinstance(acceptance, dict) or acceptance.get("ok", True):
+        return ""
+    failed = [
+        str(check.get("name") or "check")
+        for check in acceptance.get("checks") or []
+        if isinstance(check, dict) and not check.get("ok")
+    ]
+    return "acceptance failed: " + (", ".join(failed[:5]) or "unknown")
 
 
 def feedback(result: dict) -> str:
@@ -289,10 +327,14 @@ def feedback(result: dict) -> str:
     if status == "committed":
         files = ", ".join(result.get("changed") or [])
         commit = str(result.get("commit") or "")[:7]
-        return (
+        text = (
             f"[verify] passed: changes committed as {commit} "
             f"({result.get('message') or ''}); files: {files}."
         )
+        warning = _acceptance_failure(result)
+        if warning:
+            text += f"\n[verify] {warning} (changes kept; no auto rollback)."
+        return text
     if status == "rolled_back":
         base = str(result.get("base") or "HEAD")[:7]
         lines = [
@@ -317,7 +359,9 @@ def notice_text(result: dict) -> str:
     if status == "committed":
         files = ", ".join(result.get("changed") or [])
         commit = str(result.get("commit") or "")[:7]
-        return f"已验证并提交 {commit}: {files}"
+        text = f"已验证并提交 {commit}: {files}"
+        warning = _acceptance_failure(result)
+        return f"{text}；{warning}（未回滚）" if warning else text
     if status == "rolled_back":
         return f"验证失败，已回滚: {result.get('reason') or 'unknown'}"
     if status == "blocked":

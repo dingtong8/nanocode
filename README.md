@@ -18,7 +18,8 @@ nanocode_core/
 ├─ jobs/             job.py(Job 模型/端口探测/进程树终止)、manager.py(JobManager + 单例 JOBS + 会话归属)
 ├─ agent/            graph.py(状态/节点/路由/组图)、llm.py(模型客户端 + 系统提示词 + llm_call)、
 │                    history.py(历史切分与修复)、usage.py(上下文计量)、compact.py(压缩 + 摘要)、
-│                    skills.py(技能发现/解析/加载)、tools/{files,shell,todo,web,background,skills}.py
+│                    skills.py(技能发现/解析/加载)、acceptance.py(web_smoke/ui_smoke 验收)、
+│                    verify.py(自进化验证/回滚)、tools/{files,shell,todo,web,background,skills}.py
 └─ api/              app.py(装配)、schemas.py、runtime.py(Session 表)、snapshot.py(快照 + turns)、
                      stream.py(NDJSON 响应)、worker.py(跑图 + 事件翻译 + 收尾)、
                      routes_{chat,sessions,config,jobs,code}.py
@@ -32,7 +33,8 @@ frontend/src/
 ├─ components/       Sidebar、HeaderBar(Logo/面板入口/上下文/开关组/思考强度)、ChatArea(Markdown/代码复制/
 │                    思考块/工具卡高亮)、Composer(ghost 补全)、ConfigPanel、WorkspacePicker、ApprovalModal、
 │                    ContextBar、JobsDrawer、CodeDock(懒加载代码面板)
-└─ utils/            turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)
+└─ utils/            turns.ts(工具卡片状态变换)、workspace.ts(工作区归拢/时间格式)、
+                     highlight.ts(共享 highlight.js 高亮:聊天代码块/工具结果/CodeDock)
 ```
 
 ## 架构
@@ -109,7 +111,7 @@ data/
 ├─ nanocode.db      # LangGraph checkpoint + 会话列表
 ├─ nanocode.db-wal  # SQLite WAL 附属文件
 ├─ nanocode.db-shm
-└─ skills/          # 项目级技能(每个技能一个目录 + SKILL.md)
+└─ skills/          # 项目级技能(每个技能一个目录 + SKILL.md;含 .gitkeep 占位,可版本化)
 ```
 
 `data/` 下的运行数据已在 `.gitignore` 中忽略（只保留 `.gitkeep`），不会提交到仓库。
@@ -361,6 +363,7 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 - 系统提示词只注入每个技能的 `name` + `description`（总字节上限 `settings.SKILLS_PROMPT_MAX_BYTES`=8 KiB，超出按顺序截断保留前面的技能），并附带指令：当任务与某个技能的 `description` 匹配时，必须先调用 `load_skill` 获取完整指令；没有技能时不注入该区块。
 - 模型调用 `load_skill(name)` 得到三部分：`SKILL.md` 正文（上限 `settings.SKILL_BODY_MAX_BYTES`=32 KiB）、技能目录绝对路径、目录下除 `SKILL.md` 外的文件相对路径列表；需要读附带脚本/文档时直接用现有 `read` 工具。
 - 容错：frontmatter 支持单/双引号；缺少 `name`/`description`、无 frontmatter、frontmatter 未闭合的 `SKILL.md` 记 warning 并跳过，不影响其他技能；`name` 与目录名不一致时以 frontmatter 的 `name` 为准并记 warning。
+- 目录约定：`data/skills/.gitkeep` 让仓库保留该目录；`.gitignore` 用 `!data/skills/` 例外允许把自建技能随仓库版本化（其余 `data/` 运行数据仍忽略）。发现逻辑对不存在的目录直接返回空列表，服务启动时不会创建多余空目录；技能目录由你/Agent 创建时按需 `mkdir -p`（`write` 工具会创建父目录）。
 - 单元测试：`uv run python -m unittest discover -s tests -v`（临时技能目录建在项目 `data/` 内并自动清理）。
 
 ## 前端交互增强
@@ -369,7 +372,7 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 - **代码块与工具结果**:最终回复的 Markdown 代码块带「复制」按钮;工具结果卡片不带复制按钮,文件类工具(`read`/`write`/`edit`)的结果按参数路径的扩展名用现有 `highlight.js` 高亮。
 - **精简 / 详细模式**:顶栏「详细模式」开关(局部 `useState`,不持久化)。开启 = 详细模式逐个展示工具卡片;关闭 = 精简模式把连续工具调用折叠成可展开的「工具调用 N 项」分组,不丢会话状态。
 - **分段授权 / 自动续跑**:后端目前只支持逐工具人工审批中断与暂停续跑,没有分段授权/自动续跑事件协议,本项未实现,列为后续建议。
-- **CodeDock(右侧代码面板)**:顶栏「代码面板」按钮打开(显示开/关状态),`React.lazy` + 动态 `import()` 按需加载(首屏不加载其 chunk),关闭即卸载;面板左缘可拖动调宽。文件树懒加载目录,支持文本编辑、`Ctrl+S` 保存(防重复提交,失败保留本地内容并显示错误)、未保存切换文件/关闭面板确认、>1 MiB 或二进制文件提示不加载、Python 文件根据当前内容用后端 `ast` 提取符号做轻量补全(Tab/点击接受、Esc 关闭)。
+- **CodeDock(右侧代码面板)**:顶栏「代码面板」按钮打开(显示开/关状态),`React.lazy` + 动态 `import()` 按需加载(首屏不加载其 chunk),关闭即卸载;面板左缘可拖动调宽。文件树懒加载目录且**默认显示隐藏文件**(`.env`/`.gitignore`/`.env.example`/`.git` 等,`显示隐藏文件` 开关可关闭;`.git` 目录默认折叠不隐藏),大目录超过 500 项时截断并提示总数。编辑器复用现有 `highlight.js` 叠加层高亮(与 ChatArea 共享 `utils/highlight.ts`,`useDeferredValue` 避免阻塞输入,滚动同步),支持 `Ctrl+S` 保存(防重复提交,失败保留本地内容并显示错误)、未保存切换文件/关闭面板确认、>1 MiB 或二进制文件提示不加载、Python 文件根据当前内容用后端 `ast` 提取符号做轻量补全(Tab/点击接受、Esc 关闭)。
   - 后端接口(`nanocode_core/api/routes_code.py`,路径限制在工作区内):
     | 接口 | 说明 |
     |---|---|
@@ -398,8 +401,17 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
 uv sync
 uv run python -m compileall -q nanocode.py web_server.py nanocode_core
 uv run python -m unittest discover -s tests -v   # 后端单元测试(Skills/补全/CodeDock/安全)
+uv run python -m nanocode_core.agent.acceptance --with-ui --json   # 交付验收:Web 冒烟 + UI 冒烟
 cd frontend; npm run build    # 前端类型检查 + 构建
 ```
+
+### 交付验收（web_smoke / ui_smoke）
+
+- 手动触发：`uv run python -m nanocode_core.agent.acceptance --with-ui --json`（去掉 `--with-ui` 只跑后端 Web 冒烟）。
+- `web_smoke`：用当前 Python 启动 `uvicorn web_server:app` 随机端口子进程（`NANOCODE_DB`/`NANOCODE_CONFIG` 指向项目 `data/` 内临时目录、不依赖真实 LLM），用标准库 `urllib` 检查 `GET /api/health`、`GET /api/sessions`、`GET /api/config`、`GET /api/code/tree`（断言包含 `.gitignore`/`.env.example`/`.git` 等点文件）、`POST /api/chat` 流式响应正常以 `done` 结束且无 5xx；结束清理子进程与临时目录。
+- `ui_smoke`：执行 `npm run build`，再用已有 Node + esbuild（Vite 自带）配合 `react-dom/server` 做组件级 SSR 冒烟（HeaderBar/Composer/CodeDock/共享高亮工具），并检查 `dist/index.html` 未预加载 `CodeDock-*.js`、懒加载 chunk 含编辑器/高亮/隐藏文件开关；不依赖浏览器或 jsdom。
+- 限制：项目未安装 Playwright/Cypress/vitest/jsdom，因此**未覆盖真实浏览器 E2E 交互**（点击、输入、截图）；当前用 SSR 组件冒烟 + 构建产物检查 + 后端 Web 冒烟作为最低交付门槛，如需真实浏览器验收需单独引入对应框架。
+- 与 `verify.py` 集成：完整验证（`run_evals=True` 且项目根为真实仓库）提交成功后自动跑 `web_smoke`；自进化默认跳过 `ui_smoke`（耗时），可用 `run_verify(..., with_ui=True)` 或独立命令触发。验收失败只记录在 `result["acceptance"]` 并通过 notice/feedback 提示，**不触发自动回滚**。
 
 ## 安全提示
 
