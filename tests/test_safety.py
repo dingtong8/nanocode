@@ -146,6 +146,25 @@ class EvolutionBashTests(unittest.TestCase):
         self.assertIs(captured["kwargs"]["shell"], True)
 
 
+class NetworkBoundaryTests(unittest.TestCase):
+    def test_launch_refuses_non_loopback_host(self):
+        import contextlib
+
+        from nanocode_core import launch
+        from nanocode_core.common.runtime import is_loopback_address
+
+        for host in ("127.0.0.1", "::1", "localhost", "testclient"):
+            self.assertTrue(is_loopback_address(host), host)
+        for host in ("0.0.0.0", "192.168.1.20", "", "example.com"):
+            self.assertFalse(is_loopback_address(host), host)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = launch.main(["web", "--host", "0.0.0.0", "--no-browser"])
+        self.assertEqual(code, 1)
+        self.assertIn("拒绝启动", stderr.getvalue())
+        self.assertIn("身份认证", stderr.getvalue())
+
+
 class CheckpointPruneTests(unittest.TestCase):
     @staticmethod
     def _conn():

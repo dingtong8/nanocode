@@ -97,6 +97,10 @@ class CodeWriteRequest(BaseModel):
     workspace: str = Field(default="", max_length=4096)
     path: str = Field(min_length=1, max_length=4096)
     content: str = Field(default="")
+    # 打开文件时返回的内容哈希,保存时用于乐观并发冲突检测
+    base_hash: str = Field(default="", max_length=128)
+    # 受保护路径(Agent 禁止写入)由用户手动保存时必须显式二次确认
+    confirm_protected: bool = False
 
 
 class CodeSymbolsRequest(BaseModel):

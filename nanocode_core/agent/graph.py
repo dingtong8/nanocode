@@ -21,10 +21,11 @@ from nanocode_core.agent.history import pending_tool_call
 from nanocode_core.agent.llm import llm_call
 from nanocode_core.agent.tools import tools, tools_by_name
 from nanocode_core.common.runtime import (
+    begin_approval_interrupt,
+    end_approval_interrupt,
     evolution_mode,
     is_cancelled,
     review_mode,
-    should_request_approval,
     workspace,
 )
 from nanocode_core.safety import check_evolution_bash_command
@@ -153,7 +154,10 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
     # interrupt(),恢复时该调用直接拿到 approve/reject,不会重复弹窗)。
     # 注意:如果 checkpoint 里已经有待审批的挂起,恢复运行必须保持闸门开启,
     # 否则那个 resume 值没有 interrupt() 去消费(见 api/worker.py)。
-    if should_request_approval(name):
+    needs_approval, approval_switch = begin_approval_interrupt(name)
+    if needs_approval:
+        # 与 pending_intent 配对:暂停时 interrupt 抛出 GraphInterrupt,不会走到 end;
+        # 恢复时 interrupt 返回决定后才清除意图标记。
         decision = interrupt(
             {
                 "reason": "approval",
@@ -163,6 +167,7 @@ def tool_node(state: dict, config: RunnableConfig | None = None):
                 "args": tool_call["args"],
             }
         )
+        end_approval_interrupt(approval_switch)
         if decision != "approve":
             # 拒绝也要回一条 ToolMessage:AI 的每个 tool_call 都必须有配对结果,
             # 否则下一轮请求模型 API 会返回 400

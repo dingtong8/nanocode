@@ -152,7 +152,6 @@ def fork_session(session_id: str, req: ForkRequest):
 
     from nanocode_core.agent import agent as agent_graph
 
-    values = state_values(session_id)
     new_id = str(uuid.uuid4())
     try:
         agent_graph.update_state(
@@ -161,7 +160,9 @@ def fork_session(session_id: str, req: ForkRequest):
                 "messages": prefix,
                 "llm_calls": 0,
                 "verify": None,
-                "summary": str(values.get("summary") or ""),
+                # 父会话 summary 是全量压缩摘要,无法可靠切回分支点之前;保守清空,
+                # 子会话只继承分支点之前的可见消息前缀,不带入分支点之后的内容。
+                "summary": "",
                 "compaction": None,
                 "compact_request": None,
             },
@@ -260,19 +261,28 @@ def approval_mode(req: ApprovalModeRequest):
     if not session_id or storage.get_session(session_id) is None:
         return {"ok": False, "error": "会话不存在"}
     session_id, session = get_session(session_id)
-    if not req.enabled and pending_approval(session_id) is not None:
-        # 已经有挂起的待审批:闸门必须保持开启,否则那个 interrupt 的 resume 值
-        # 没地方消费(用户点「拒绝」会被悄悄丢弃) —— 先处理完再关
-        return {"ok": False, "error": "有工具调用等待人工审批，请先批准或拒绝"}
-    session.approval_switch.enabled = bool(req.enabled)
-    storage.set_approval_required(session_id, bool(req.enabled))
-    # 落库后回读,返回持久化确认值给前端
-    actual = reload_approval_required(session)
-    return {
-        "ok": True,
-        "session_id": session_id,
-        "approval_required": bool(actual),
-    }
+    switch = session.approval_switch
+    # 与 tool_node 的 begin_approval_interrupt 共用同一把锁,消除“检查无待审批 ->
+    # 关闭开关 -> interrupt 仍挂起”的竞态;前端置灰只是 UX,不是安全边界。
+    with switch.lock:
+        if not req.enabled:
+            try:
+                pending = pending_approval(session_id)
+            except Exception as err:
+                return {"ok": False, "error": f"无法确认待审批状态: {err}"}
+            if switch.pending_intent or pending is not None:
+                # 已经有(或正在进入)挂起的待审批:闸门必须保持开启,否则 interrupt 的
+                # resume 值没有地方消费(用户点「拒绝」会被悄悄丢弃) —— 先处理完再关
+                return {"ok": False, "error": "有工具调用等待人工审批，请先批准或拒绝"}
+        session.approval_switch.enabled = bool(req.enabled)
+        storage.set_approval_required(session_id, bool(req.enabled))
+        # 落库后回读,返回持久化确认值给前端
+        actual = reload_approval_required(session)
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "approval_required": bool(actual),
+        }
 
 
 # ---------------------------------------------------------------- 删除会话的细节

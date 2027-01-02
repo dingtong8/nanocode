@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import uuid
 from pathlib import Path
@@ -99,6 +100,22 @@ class QualityGateTests(FeatureTestBase):
     def _write_config(self, text: str) -> None:
         (self.tmp / "verify.toml").write_text(text, encoding="utf-8")
 
+    def test_project_config_covers_python_tests_and_frontend_build(self):
+        root = Path(__file__).resolve().parent.parent
+        config, error = quality_gate.load_config(root)
+        self.assertEqual(error, "")
+        labels = [cmd.label for cmd in config["commands"]]
+        self.assertIn("python unittest", labels)
+        self.assertIn("frontend build", labels)
+        by_label = {cmd.label: cmd for cmd in config["commands"]}
+        self.assertEqual(by_label["python unittest"].argv[0], sys.executable)
+        self.assertNotIn("{python}", by_label["python unittest"].argv)
+        self.assertNotIn("{npm}", by_label["frontend build"].argv)
+        # 避免质量门禁循环调用 verify/acceptance 自身
+        joined = " ".join(" ".join(cmd.argv) for cmd in config["commands"])
+        self.assertNotIn("nanocode_core.agent.verify", joined)
+        self.assertNotIn("nanocode_core.agent.acceptance", joined)
+
     def test_failing_command_returns_structured_summary_and_event(self):
         script = "import sys; print('FAILED test_x'); print('ERROR boom'); sys.exit(1)"
         self._write_config(
@@ -128,13 +145,28 @@ class QualityGateTests(FeatureTestBase):
         self.assertTrue(auto["skipped"])
         self.assertEqual(len(events), before)
 
-    def test_missing_command_is_skipped_not_crash(self):
+    def test_missing_required_command_fails_but_auto_missing_skips(self):
         self._write_config(
             "commands = [{ argv = ['definitely-not-a-real-command-xyz'], label = 'missing' }]\n"
         )
         result = quality_gate.run_quality_gate(self.tmp, source="tool")
-        self.assertTrue(result["ok"])
+        self.assertFalse(result["ok"])
         self.assertEqual(result["commands"][0]["status"], "missing")
+        self.assertIn("required command not found", result["commands"][0]["output_preview"])
+        self.assertIn("[FAIL] missing", result["summary"])
+        self.assertIn("required command not found", result["summary"])
+        auto = quality_gate._run_one(
+            quality_gate.GateCommand(
+                label="auto-missing",
+                argv=["definitely-not-a-real-command-xyz"],
+                cwd=str(self.tmp),
+                source="auto",
+            ),
+            timeout=5,
+        )
+        self.assertTrue(auto["ok"])
+        self.assertEqual(auto["status"], "missing")
+        self.assertIn("skipped", auto["output_preview"])
 
     def test_timeout_and_large_output_are_bounded(self):
         script = "import time; time.sleep(5)"
@@ -591,6 +623,52 @@ class SnapshotRollbackTests(FeatureTestBase):
             ).json()
             self.assertFalse(res["ok"])
             self.assertIn("没有可回滚", res["error"])
+        finally:
+            storage.delete_session(session_id)
+
+    def test_delete_session_purges_snapshots_and_rollback_audit(self):
+        from nanocode_core.storage import db as storage_db
+
+        ws = self.workspace()
+        target = ws / "a.txt"
+        target.write_text("old\n", encoding="utf-8")
+        session_id = f"test-snap-reuse-{uuid.uuid4().hex[:8]}"
+        try:
+            storage.touch_session(session_id, message="snap")
+            pending = snapshots.begin_record(
+                session_id, "m1", "write", {"path": "a.txt", "content": "new\n"}
+            )
+            target.write_text("new\n", encoding="utf-8")
+            snapshots.finish_record(pending, "wrote")
+            rolled = snapshots.rollback(session_id, "m1", force=True)
+            self.assertTrue(rolled["ok"])
+            with storage_db._lock:
+                snap_count = storage_db._conn.execute(
+                    "SELECT COUNT(*) FROM file_snapshots WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+                log_count = storage_db._conn.execute(
+                    "SELECT COUNT(*) FROM rollback_log WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+            self.assertEqual(snap_count, 1)
+            self.assertEqual(log_count, 1)
+
+            storage.delete_session(session_id)
+            # 同一 session_id 复用后,旧快照/审计不得串入新会话
+            storage.touch_session(session_id, message="reused")
+            self.assertEqual(snapshots.preview(session_id, "m1")["files"], [])
+            with storage_db._lock:
+                snap_count = storage_db._conn.execute(
+                    "SELECT COUNT(*) FROM file_snapshots WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+                log_count = storage_db._conn.execute(
+                    "SELECT COUNT(*) FROM rollback_log WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+            self.assertEqual(snap_count, 0)
+            self.assertEqual(log_count, 0)
         finally:
             storage.delete_session(session_id)
 
@@ -1065,6 +1143,278 @@ class ApprovalSyncTests(FeatureTestBase):
             result, _ = subagent_mod._dispatch_tool(name, args, allowed, proposal_store)
             self.assertIn("approval-required tool cannot execute inside subagent", result)
 
+    def test_approval_state_storage_failure_fails_closed(self):
+        switch = ApprovalSwitch(False, session_id="broken-session-for-approval")
+        token = set_approval_switch(switch)
+        try:
+            with mock.patch.object(
+                storage, "get_session", side_effect=RuntimeError("database locked")
+            ):
+                self.assertTrue(common_runtime.is_approval_required())
+                self.assertTrue(common_runtime.should_request_approval("bash"))
+                # 只读工具仍按约定不审批,不受 fail-closed 影响
+                self.assertFalse(common_runtime.should_request_approval("glob"))
+            with mock.patch.object(storage, "get_session", return_value=None):
+                self.assertTrue(common_runtime.is_approval_required())
+                state = {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            id="a-failclosed",
+                            tool_calls=[
+                                {
+                                    "name": "bash",
+                                    "args": {"cmd": "echo hi"},
+                                    "id": "c-failclosed",
+                                    "type": "tool_call",
+                                }
+                            ],
+                        )
+                    ]
+                }
+                with mock.patch.object(
+                    graph, "interrupt", side_effect=RuntimeError("approval-gate")
+                ) as gate:
+                    with self.assertRaisesRegex(RuntimeError, "approval-gate"):
+                        graph.tool_node(state)
+                    self.assertTrue(gate.called)
+        finally:
+            reset_approval_switch(token)
+
+    def _drain_queue(self, events: queue.Queue) -> list:
+        items: list = []
+        while True:
+            item = events.get(timeout=1.0)
+            items.append(item)
+            if item is None:
+                return items
+
+    def test_worker_initialization_failure_releases_lock_and_ends_stream(self):
+        session_id, session = self._new_session(True)
+        session.lock.acquire()
+        events: queue.Queue = queue.Queue()
+        with mock.patch.object(
+            worker_module,
+            "reload_approval_required",
+            side_effect=RuntimeError("db unavailable"),
+        ):
+            worker_module.agent_worker(session, events, "hi")
+        self.assertFalse(session.lock.locked())
+        items = self._drain_queue(events)
+        self.assertTrue(
+            any(
+                isinstance(item, dict)
+                and item.get("type") == "error"
+                and "db unavailable" in item.get("content", "")
+                for item in items
+            )
+        )
+        self.assertTrue(any(isinstance(item, dict) and item.get("type") == "done" for item in items))
+        self.assertIsNone(items[-1])
+
+    def test_worker_runtime_failure_releases_lock_and_ends_stream(self):
+        session_id, session = self._new_session(True)
+        session.lock.acquire()
+        events: queue.Queue = queue.Queue()
+        with mock.patch.object(
+            worker_module, "run_stream", side_effect=RuntimeError("loop boom")
+        ):
+            worker_module.agent_worker(session, events, "hi")
+        self.assertFalse(session.lock.locked())
+        items = self._drain_queue(events)
+        self.assertTrue(
+            any(
+                isinstance(item, dict)
+                and item.get("type") == "error"
+                and "loop boom" in item.get("content", "")
+                for item in items
+            )
+        )
+        self.assertTrue(any(isinstance(item, dict) and item.get("type") == "done" for item in items))
+        self.assertIsNone(items[-1])
+
+    def test_worker_cleanup_failure_still_releases_lock_and_ends_stream(self):
+        session_id, session = self._new_session(True)
+        session.lock.acquire()
+        events: queue.Queue = queue.Queue()
+        with mock.patch.object(worker_module, "run_stream", return_value=False), mock.patch.object(
+            storage, "prune_checkpoints", side_effect=RuntimeError("prune boom")
+        ), mock.patch.object(
+            worker_module, "finish_session", side_effect=RuntimeError("finish boom")
+        ):
+            worker_module.agent_worker(session, events, "hi")
+        self.assertFalse(session.lock.locked())
+        items = self._drain_queue(events)
+        self.assertTrue(any(isinstance(item, dict) and item.get("type") == "done" for item in items))
+        self.assertIsNone(items[-1])
+
+    def test_disable_rejected_while_approval_interrupt_in_flight(self):
+        session_id, session = self._new_session(True)
+        self.addCleanup(common_runtime.end_approval_interrupt, session.approval_switch)
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Paused(Exception):
+            pass
+
+        def fake_interrupt(payload):
+            entered.set()
+            if not release.wait(3.0):
+                raise AssertionError("test did not release interrupt")
+            raise Paused()
+
+        state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    id="a-race",
+                    tool_calls=[
+                        {
+                            "name": "bash",
+                            "args": {"cmd": "echo hi"},
+                            "id": "c-race",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            ]
+        }
+        errors: list[BaseException] = []
+
+        def run_tool():
+            token = set_approval_switch(session.approval_switch)
+            try:
+                with mock.patch.object(graph, "interrupt", side_effect=fake_interrupt):
+                    graph.tool_node(state)
+            except BaseException as err:  # noqa: BLE001 - 测试记录暂停异常
+                errors.append(err)
+            finally:
+                reset_approval_switch(token)
+
+        thread = threading.Thread(target=run_tool)
+        thread.start()
+        self.assertTrue(entered.wait(3.0))
+        # 关键时序:tool_node 已登记审批意图,但 checkpoint 的 pending_approval 尚未落盘
+        with mock.patch.object(routes_sessions_module, "pending_approval", return_value=None):
+            res = self.client.post(
+                "/api/approval-mode", json={"session_id": session_id, "enabled": False}
+            )
+        release.set()
+        thread.join(3.0)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(errors and isinstance(errors[0], Paused))
+        payload = res.json()
+        self.assertFalse(payload["ok"])
+        self.assertIn("等待人工审批", payload["error"])
+        self.assertTrue(session.approval_switch.enabled)
+        self.assertTrue(storage.get_session(session_id)["approval_required"])
+
+    def test_disable_before_approval_decision_executes_without_interrupt(self):
+        class FakeTool:
+            def invoke(self, args):
+                return "ran"
+
+        session_id, session = self._new_session(True)
+        with mock.patch.object(routes_sessions_module, "pending_approval", return_value=None):
+            res = self.client.post(
+                "/api/approval-mode", json={"session_id": session_id, "enabled": False}
+            ).json()
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["approval_required"])
+        state = {
+            "messages": [
+                AIMessage(
+                    content="",
+                    id="a-order",
+                    tool_calls=[
+                        {
+                            "name": "bash",
+                            "args": {"cmd": "echo hi"},
+                            "id": "c-order",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            ]
+        }
+        token = set_approval_switch(session.approval_switch)
+        try:
+            with mock.patch.dict(graph.tools_by_name, {"bash": FakeTool()}), mock.patch.object(
+                graph, "interrupt", side_effect=AssertionError("must not interrupt")
+            ) as gate:
+                out = graph.tool_node(state)
+            self.assertFalse(gate.called)
+            self.assertIn("ran", str(out["messages"][0].content))
+        finally:
+            reset_approval_switch(token)
+
+
+class ToolWorkspaceBoundaryTests(FeatureTestBase):
+    def setUp(self):
+        super().setUp()
+        self.ws = self.tmp / "ws"
+        self.ws.mkdir()
+        (self.ws / "inside.txt").write_text("needle inside\n", encoding="utf-8")
+        (self.tmp / "secret.txt").write_text("needle secret\n", encoding="utf-8")
+        self.token = set_workspace(str(self.ws))
+        self.addCleanup(reset_workspace, self.token)
+
+    def test_read_rejects_traversal_absolute_and_symlink_escape(self):
+        read = tools_by_name["read"]
+        self.assertIn("needle inside", read.invoke({"path": "inside.txt"}))
+        traversal = read.invoke({"path": "../secret.txt"})
+        self.assertIn("outside the workspace", traversal)
+        absolute = read.invoke({"path": str(self.tmp / "secret.txt")})
+        self.assertIn("outside the workspace", absolute)
+        try:
+            link = self.ws / "escape.txt"
+            os.symlink(self.tmp / "secret.txt", link)
+        except (OSError, NotImplementedError):
+            return  # 当前系统无权创建符号链接
+        escaped = read.invoke({"path": "escape.txt"})
+        self.assertIn("outside the workspace", escaped)
+
+    def test_symlink_resolution_outside_workspace_rejected(self):
+        # 无符号链接创建权限的宿主(如未开开发者模式的 Windows)也能确定性验证链接逃逸分支
+        real_resolve = Path.resolve
+
+        def fake_resolve(self_path, *args, **kwargs):
+            if self_path.name == "escape-link.txt":
+                return (self.tmp / "secret.txt").resolve()
+            return real_resolve(self_path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", fake_resolve):
+            result = tools_by_name["read"].invoke({"path": "escape-link.txt"})
+        self.assertIn("outside the workspace", result)
+
+    def test_grep_and_glob_stay_inside_workspace(self):
+        grep = tools_by_name["grep"]
+        glob = tools_by_name["glob"]
+        self.assertIn("inside.txt", grep.invoke({"pattern": "needle", "path": "."}))
+        self.assertIn("outside the workspace", grep.invoke({"pattern": "needle", "path": ".."}))
+        self.assertIn(
+            "outside the workspace",
+            grep.invoke({"pattern": "needle", "path": str(self.tmp)}),
+        )
+        self.assertIn("inside.txt", glob.invoke({"pattern": "*.txt", "path": "."}))
+        self.assertIn("outside the workspace", glob.invoke({"pattern": "*.txt", "path": ".."}))
+        self.assertIn("must stay inside", glob.invoke({"pattern": "../*.txt", "path": "."}))
+        try:
+            link = self.ws / "escape.txt"
+            os.symlink(self.tmp / "secret.txt", link)
+        except (OSError, NotImplementedError):
+            return
+        # 符号链接本身也不能把工作区外内容带进 grep/glob 结果
+        self.assertNotIn("secret", grep.invoke({"pattern": "needle", "path": "."}))
+        self.assertNotIn("escape.txt", glob.invoke({"pattern": "*.txt", "path": "."}))
+
+    def test_evolution_bash_rejects_redirection_to_protected_like_path(self):
+        error = safety.check_evolution_bash_command(
+            "echo x > nanocode_core/safety.py"
+        )
+        self.assertIsNotNone(error)
+        self.assertIn("redirection", error or "")
+
 
 class SkillsDirTests(FeatureTestBase):
     def test_skills_placeholder_gitignore_and_no_auto_mkdir(self):
@@ -1101,6 +1451,7 @@ class ForkTests(FeatureTestBase):
                     ],
                     "llm_calls": 0,
                     "verify": None,
+                    "summary": "SUMMARY_WITH_AFTER_BRANCH_SECRET",
                 },
                 as_node="llm_call",
             )
@@ -1115,9 +1466,14 @@ class ForkTests(FeatureTestBase):
             self.assertEqual(meta["parent_session_id"], parent)
             self.assertEqual(meta["fork_from_message_id"], "m2")
 
-            from nanocode_core.api.snapshot import load_messages
+            from nanocode_core.api.snapshot import load_messages, state_values
 
             self.assertEqual([m.id for m in load_messages(child)], ["m1", "m2"])
+            # 分支点是 m2:父会话完整 summary 无法可靠切分,保守清空,避免泄漏分支点后内容
+            self.assertEqual(state_values(child).get("summary"), "")
+            self.assertEqual(
+                state_values(parent).get("summary"), "SUMMARY_WITH_AFTER_BRANCH_SECRET"
+            )
             self.assertEqual(
                 [m.id for m in load_messages(parent)], ["m1", "m2", "m3", "m4"]
             )

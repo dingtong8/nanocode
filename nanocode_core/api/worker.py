@@ -29,6 +29,7 @@ from nanocode_core.api.snapshot import (
     pending_approval,
 )
 from nanocode_core.common.runtime import (
+    end_approval_interrupt,
     reset_approval_switch,
     reset_event_sink,
     reset_evolution_mode,
@@ -276,30 +277,41 @@ def agent_worker(
     session.approval_switch,运行中途通过 /api/approval-mode 翻转同一个对象立即生效。
     若 checkpoint 里已有待审批挂起,本次恢复必须保持闸门开启以消费 resume 值;该挂起
     处理完后的同一轮后续工具调用仍实时跟随共享开关。
+
+    所有初始化(含审批刷新)、运行与清理阶段都包在同一个 try/finally 内:
+    无论哪一步异常都恢复 ContextVar、释放会话锁并发送 done/None 结束事件流。
     """
-    reload_approval_required(session)
-    if pending_approval(session.session_id) is not None and not session.approval_switch.enabled:
-        # 极端不一致(如外部改库)下优先保证既有的 interrupt 能被消费,并把持久化字段修正回来
-        session.approval_switch.enabled = True
-        storage.set_approval_required(session.session_id, True)
-    tokens = [
-        set_stop_event(session.stop_event),
-        set_approval_switch(session.approval_switch),
-        set_reasoning_effort(session.reasoning_effort),
-        set_workspace(session.workspace),
-        # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
-        jobs.set_session(session.session_id),
-        # 自进化模式开关(阶段 3 入口设置;阶段 2 预留)
-        set_evolution_mode(session.evolution),
-        # 附加事件(verify_result / subagent_start/end)直接写入当前流的队列
-        set_event_sink(events.put),
-        # Review 模式(只读审查 git diff)
-        set_review_mode(review),
-        # /verify 斜杠命令(普通模式独立验收)
-        set_verify_command(verify_request, verify_ui),
-    ]
+    tokens: list[tuple[Any, Any]] = []
     interrupted = False
+    pending = False
+    stopped = False
     try:
+        reload_approval_required(session)
+        if (
+            pending_approval(session.session_id) is not None
+            and not session.approval_switch.enabled
+        ):
+            # 极端不一致(如外部改库)下优先保证既有的 interrupt 能被消费,并把持久化字段修正回来
+            session.approval_switch.enabled = True
+            storage.set_approval_required(session.session_id, True)
+        context_sets = [
+            (set_stop_event, reset_stop_event, (session.stop_event,)),
+            (set_approval_switch, reset_approval_switch, (session.approval_switch,)),
+            (set_reasoning_effort, reset_reasoning_effort, (session.reasoning_effort,)),
+            (set_workspace, reset_workspace, (session.workspace,)),
+            # job_start 产生的后台任务记在这个会话名下(抽屉按会话过滤)
+            (jobs.set_session, jobs.reset_session, (session.session_id,)),
+            # 自进化模式开关(阶段 3 入口设置;阶段 2 预留)
+            (set_evolution_mode, reset_evolution_mode, (session.evolution,)),
+            # 附加事件(verify_result / subagent_start/end)直接写入当前流的队列
+            (set_event_sink, reset_event_sink, (events.put,)),
+            # Review 模式(只读审查 git diff)
+            (set_review_mode, reset_review_mode, (review,)),
+            # /verify 斜杠命令(普通模式独立验收)
+            (set_verify_command, reset_verify_command, (verify_request, verify_ui)),
+        ]
+        for setter, resetter, args in context_sets:
+            tokens.append((resetter, setter(*args)))
         if session.evolution and not verify.is_project_root(workspace()):
             # 自进化模式要求工作区就是项目根目录;否则拒绝本轮,不跑图
             events.put(
@@ -340,23 +352,44 @@ def agent_worker(
     except Exception as err:
         events.put({"type": "error", "content": f"{type(err).__name__}: {err}"})
     finally:
-        reset_stop_event(tokens[0])
+        for resetter, token in reversed(tokens):
+            try:
+                resetter(token)
+            except Exception:
+                pass
         # 每轮结束清掉该会话较早的 checkpoint(每步都存整份状态,留着会涨到几 GB)
-        storage.prune_checkpoints(session.session_id)
-        reset_approval_switch(tokens[1])
-        reset_reasoning_effort(tokens[2])
-        reset_workspace(tokens[3])
-        jobs.reset_session(tokens[4])
-        reset_evolution_mode(tokens[5])
-        reset_event_sink(tokens[6])
-        reset_review_mode(tokens[7])
-        reset_verify_command(tokens[8])
-        stopped = session.stop_event.is_set()
-        pending = finish_session(session)
+        try:
+            storage.prune_checkpoints(session.session_id)
+        except Exception:
+            pass
+        if not interrupted:
+            # 未进入挂起状态时清掉可能残留的审批意图标记
+            try:
+                end_approval_interrupt(session.approval_switch)
+            except Exception:
+                pass
+        try:
+            stopped = session.stop_event.is_set()
+        except Exception:
+            stopped = False
+        try:
+            pending = finish_session(session)
+        except Exception:
+            pending = False
+            # finish_session 自身异常(含清理阶段失败)也必须释放锁
+            try:
+                session.lock.release()
+            except Exception:
+                pass
+        final_events: list[dict | None] = []
         if stopped or interrupted:
-            events.put({"type": "stopped", "resumable": pending})
-        events.put({"type": "done"})
-        events.put(None)
+            final_events.append({"type": "stopped", "resumable": pending})
+        final_events.extend([{"type": "done"}, None])
+        for payload in final_events:
+            try:
+                events.put(payload)
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------- 收尾
@@ -381,5 +414,9 @@ def finish_session(session: Session) -> bool:
                 if SESSIONS.get(session.session_id) is session:
                     SESSIONS.pop(session.session_id, None)
         # 先释放锁再发终止事件,避免前端收到 done 后立刻点恢复时撞上 409
-        session.lock.release()
+        try:
+            if session.lock.locked():
+                session.lock.release()
+        except Exception:
+            pass
     return pending

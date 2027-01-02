@@ -59,36 +59,49 @@ def _resolve_cwd(root: Path, raw: str | None) -> str | None:
     return str(resolved) if resolved.is_dir() else None
 
 
+def _expand_argv(argv: list[str]) -> list[str]:
+    """展开配置里的跨平台占位符:当前解释器 {python} 与 npm 可执行文件 {npm}。"""
+    npm = shutil.which("npm") or ("npm.cmd" if os.name == "nt" else "npm")
+    return [
+        sys.executable
+        if part == "{python}"
+        else npm
+        if part == "{npm}"
+        else part
+        for part in argv
+    ]
+
+
 def _parse_command_item(item, root: Path) -> GateCommand | None:
     if isinstance(item, str):
         text = item.strip()
         if not text:
             return None
         try:
-            argv = shlex.split(text, posix=True)
+            raw_argv = shlex.split(text, posix=True)
         except ValueError:
             return None
-        return GateCommand(label=text, argv=argv, cwd=str(root)) if argv else None
+        return GateCommand(label=text, argv=_expand_argv(raw_argv), cwd=str(root)) if raw_argv else None
     if isinstance(item, dict):
         raw_argv = item.get("argv")
         if isinstance(raw_argv, list) and raw_argv:
-            argv = [str(part) for part in raw_argv]
-            label = str(item.get("label") or " ".join(argv))
+            raw_argv = [str(part) for part in raw_argv]
+            label = str(item.get("label") or " ".join(raw_argv))
         else:
             text = str(item.get("cmd") or item.get("command") or "").strip()
             if not text:
                 return None
             try:
-                argv = shlex.split(text, posix=True)
+                raw_argv = shlex.split(text, posix=True)
             except ValueError:
                 return None
-            if not argv:
+            if not raw_argv:
                 return None
             label = str(item.get("label") or text)
         cwd = _resolve_cwd(root, item.get("cwd"))
         if cwd is None:
             return None
-        return GateCommand(label=label, argv=argv, cwd=cwd)
+        return GateCommand(label=label, argv=_expand_argv(raw_argv), cwd=cwd)
     return None
 
 
@@ -246,7 +259,23 @@ def _run_one(spec: GateCommand, timeout: int) -> dict:
         "truncated": False,
     }
     if _missing_executable(spec.argv):
-        return {**base, "ok": True, "status": "missing", "output_preview": "command not found (skipped)"}
+        if spec.source == "auto":
+            # 自动发现的工具(如 pytest/ruff)不存在时按约定跳过
+            return {
+                **base,
+                "ok": True,
+                "status": "missing",
+                "output_preview": "command not found (auto-discovered, skipped)",
+            }
+        # 显式配置的必需命令缺失必须失败并给出可读原因,不能显示 missing 还 PASS
+        reason = f"required command not found: {spec.argv[0]}"
+        return {
+            **base,
+            "ok": False,
+            "status": "missing",
+            "output_preview": reason,
+            "key_lines": [reason],
+        }
     try:
         proc = subprocess.run(
             spec.argv,

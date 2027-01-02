@@ -469,17 +469,34 @@ export type CodeTreeEntry = {
   size?: number;
 };
 
+/** CodeDock 接口错误:保留后端结构化字段(如 version conflict 的 code/current_*) */
+export class CodeApiError extends Error {
+  code?: string;
+  data?: Record<string, unknown>;
+
+  constructor(message: string, code?: string, data?: Record<string, unknown>) {
+    super(message);
+    this.name = "CodeApiError";
+    this.code = code;
+    this.data = data;
+  }
+}
+
 /** 解析 CodeDock 接口响应:{ok:false,error} 转成可读错误 */
 async function codeJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
-  let data: (T & { ok?: boolean; error?: string }) | null = null;
+  let data: (T & { ok?: boolean; error?: string; code?: string }) | null = null;
   try {
-    data = (await res.json()) as T & { ok?: boolean; error?: string };
+    data = (await res.json()) as T & { ok?: boolean; error?: string; code?: string };
   } catch {
     // 非 JSON 响应按 HTTP 状态报错
   }
   if (!res.ok || !data || data.ok === false) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    throw new CodeApiError(
+      data?.error || `HTTP ${res.status}`,
+      data?.code,
+      data as Record<string, unknown> | undefined,
+    );
   }
   return data;
 }
@@ -509,26 +526,53 @@ export async function fetchCodeTree(
 export async function readCodeFile(
   workspace: string,
   path: string,
-): Promise<{ path: string; content: string; size: number }> {
+): Promise<{
+  path: string;
+  content: string;
+  size: number;
+  hash: string;
+  protected: boolean;
+  protectedPath: string;
+}> {
   const query = `workspace=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}`;
-  const data = await codeJson<{ path?: string; content?: string; size?: number }>(
-    `/api/code/file?${query}`,
-  );
-  return { path: data.path ?? path, content: data.content ?? "", size: data.size ?? 0 };
+  const data = await codeJson<{
+    path?: string;
+    content?: string;
+    size?: number;
+    hash?: string;
+    protected?: boolean;
+    protected_path?: string;
+  }>(`/api/code/file?${query}`);
+  return {
+    path: data.path ?? path,
+    content: data.content ?? "",
+    size: data.size ?? 0,
+    hash: data.hash ?? "",
+    protected: Boolean(data.protected),
+    protectedPath: data.protected_path ?? "",
+  };
 }
 
-/** 保存编辑后的文件内容 */
+/** 保存编辑后的文件内容;baseHash 用于冲突检测,受保护路径需显式 confirmProtected */
 export async function saveCodeFile(
   workspace: string,
   path: string,
   content: string,
-): Promise<{ path: string; size: number }> {
-  const data = await codeJson<{ path?: string; size?: number }>("/api/code/file", {
+  baseHash: string,
+  confirmProtected = false,
+): Promise<{ path: string; size: number; hash: string }> {
+  const data = await codeJson<{ path?: string; size?: number; hash?: string }>("/api/code/file", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspace, path, content }),
+    body: JSON.stringify({
+      workspace,
+      path,
+      content,
+      base_hash: baseHash,
+      confirm_protected: confirmProtected,
+    }),
   });
-  return { path: data.path ?? path, size: data.size ?? 0 };
+  return { path: data.path ?? path, size: data.size ?? 0, hash: data.hash ?? baseHash };
 }
 
 /** 用后端 ast 提取当前 Python 文件符号(失败返回空列表,不打扰编辑) */

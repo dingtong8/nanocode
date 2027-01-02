@@ -214,6 +214,14 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
               {panel.selected || "未选择文件"}
             </span>
             {panel.dirty && <span className="codedock-dirty">● 未保存</span>}
+            {panel.protectedPath && (
+              <span
+                className="codedock-status"
+                title="项目受保护路径：Agent 工具禁止修改；保存时会要求你本人再次确认"
+              >
+                受保护路径
+              </span>
+            )}
             <span
               className={`codedock-status ${panel.saveError ? "error" : ""}`}
               title={panel.saveError || panel.savedNotice}
@@ -233,6 +241,36 @@ export default function CodeDock({ workspace, onClose, onDirtyChange }: Props) {
               {panel.saving ? "保存中…" : "保存"}
             </button>
           </div>
+
+          {panel.conflict && (
+            <div className="codedock-conflict" role="alert">
+              <div>{panel.conflict.message}</div>
+              <div className="codedock-conflict-actions">
+                <button
+                  className="codedock-head-btn"
+                  onClick={panel.reloadConflict}
+                  disabled={panel.conflict.currentContent === null}
+                  title="放弃本地编辑，加载磁盘上的最新内容"
+                >
+                  重新加载远端
+                </button>
+                <button
+                  className="codedock-head-btn"
+                  onClick={() => void panel.overwriteConflict()}
+                  disabled={panel.saving || !panel.conflict.currentHash}
+                  title="保留本地编辑，确认后覆盖磁盘上的新版本"
+                >
+                  用本地覆盖
+                </button>
+              </div>
+              {panel.conflict.currentContent !== null && (
+                <details className="codedock-conflict-compare">
+                  <summary>比较：查看远端内容</summary>
+                  <pre>{panel.conflict.currentContent}</pre>
+                </details>
+              )}
+            </div>
+          )}
 
           {panel.fileLoading ? (
             <div className="codedock-empty">读取中…</div>

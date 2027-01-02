@@ -52,7 +52,16 @@ def serve(host: str = DEFAULT_HOST, port: int = 0, open_browser: bool = True) ->
     """启动 Web 服务;port=0 表示随机空闲端口。返回进程退出码。"""
     from nanocode_core import config
     from nanocode_core.api.app import DIST_DIR, app
+    from nanocode_core.common.runtime import is_loopback_address
     from nanocode_core.settings import MODEL
+
+    if not is_loopback_address(host):
+        print(
+            f"拒绝启动：当前版本未提供身份认证，只允许监听本机回环地址（收到 {host}）。"
+            "如确需对外监听，请先实现身份认证、请求来源防护与危险操作授权。",
+            file=sys.stderr,
+        )
+        return 1
 
     sock = bind_socket(host, port)
     actual_port = int(sock.getsockname()[1])

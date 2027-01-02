@@ -2796,6 +2796,40 @@ body {
   white-space: nowrap;
 }
 
+.codedock-conflict {
+  margin: 0 10px 6px;
+  padding: 8px 10px;
+  border: 1px solid #ffcecb;
+  border-radius: 8px;
+  background: #ffebe9;
+  color: var(--red);
+  font-size: 12px;
+}
+
+.codedock-conflict-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.codedock-conflict-compare {
+  margin-top: 6px;
+  color: var(--text);
+}
+
+.codedock-conflict-compare pre {
+  max-height: 160px;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .codedock-status {
   font-size: 11px;
   color: var(--muted);

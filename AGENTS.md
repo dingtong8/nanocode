@@ -50,7 +50,7 @@ $env:MODEL = deepseek-chat      # 可选，默认 deepseek-flash
 - 单元测试：`uv run python -m unittest discover -s tests -v`（覆盖 Skills、输入补全 IME/光标、CodeDock 端点、自进化安全、checkpoint 清理、人工审批开关同步/实时读库/恢复重触发/只读工具区分/子代理 fail-closed，以及 verify 质量门禁与独立验收、subagent 边界、回滚冲突、MCP 超时/清理、/review、lessons、fork；临时目录建在项目 data/ 内并清理）。
 - 工程能力：`verify.toml`/`pyproject.toml [tool.nanocode.verify]` 配置质量门禁；普通模式独立验收 `uv run python -m nanocode_core.agent.verify [--with-ui] [--json]` 或会话 `/verify [--with-ui]`（失败摘要回传模型同轮续修，不 commit/不回滚，自进化链独立）；MCP 配置固定在项目根 `.nanocode/mcp.json`（仅 stdio，不读用户主目录）；回滚快照存现有 SQLite；`/review` 只读审查未提交 git diff。
 - 人工审批：`APPROVAL_TOOLS` 仅 `bash/write/edit/job_start`（+MCP 动态工具），`glob/read/grep` 等只读工具按约定永不审批；审批判断统一走 `common.runtime.should_request_approval()` 并实时读取 `sessions.approval_required`，子代理内审批工具 fail-closed。
-- 交付验收：`uv run python -m nanocode_core.agent.acceptance --with-ui --json`（后端 Web 冒烟 + 前端 SSR 组件/构建产物冒烟；无真实浏览器 E2E，因项目未安装 Playwright/jsdom）。
+- 交付验收：`uv run python -m nanocode_core.agent.acceptance --with-ui --json`（后端 Web 冒烟 + 模拟模型场景冒烟 + 前端 SSR/模拟 fetch/构建产物冒烟；无真实浏览器 E2E，因项目未安装 Playwright/jsdom；mock LLM 不代表真实模型调用）。
 - 前端 CodeDock 走懒加载（`frontend/src/components/CodeDock.tsx` + `useCodePanel.ts`），高亮复用 `utils/highlight.ts`（highlight.js）；输入补全在 `useInputCompletion.ts` + 后端 `/api/completion`；不新增 npm/Python 依赖，不引入 LSP。
 - 上下文窗口默认 1M tokens，可用环境变量 `NANOCODE_CONTEXT_WINDOW` 覆盖（正整数）。
 - 每次改完代码至少跑：uv sync + uv run python -m compileall -q nanocode.py web_server.py nanocode_core。

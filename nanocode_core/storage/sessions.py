@@ -160,10 +160,16 @@ def create_fork_session(
 
 
 def delete_session(session_id: str) -> bool:
-    """删除会话元数据,同时清掉它在 checkpoint 里的全部状态。"""
+    """删除会话元数据及其全部会话级状态(checkpoint / 文件快照 / 回滚审计)。
+
+    快照与 rollback_log 以 session_id 归属;会话删除时一并清除,避免同一 session_id
+    被复用后旧快照串入新会话的回滚预览。
+    """
     existed = get_session(session_id) is not None
     with _lock, _conn:
         _conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+        _conn.execute("DELETE FROM file_snapshots WHERE session_id = ?", (session_id,))
+        _conn.execute("DELETE FROM rollback_log WHERE session_id = ?", (session_id,))
     try:
         checkpointer.delete_thread(session_id)
     except Exception:

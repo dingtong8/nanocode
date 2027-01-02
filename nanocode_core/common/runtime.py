@@ -5,6 +5,7 @@ CLI 不设置就走默认值。这样同一个进程能同时跑多个会话而�
 """
 
 import contextvars
+import ipaddress
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -33,15 +34,23 @@ class ApprovalSwitch:
     def __init__(self, enabled: bool = True, session_id: str = ""):
         self.enabled = enabled
         self.session_id = session_id
+        # 与 /api/approval-mode 关闭操作共享的临界区锁 + 正在进入 interrupt 的意图标记
+        self.lock = threading.RLock()
+        self.pending_intent = False
 
     def __repr__(self) -> str:  # 便于调试/日志
-        return f"ApprovalSwitch(enabled={self.enabled}, session_id={self.session_id!r})"
+        return (
+            f"ApprovalSwitch(enabled={self.enabled}, session_id={self.session_id!r}, "
+            f"pending_intent={self.pending_intent})"
+        )
 
 
 # None = 没有显式设置开关(CLI 场景),此时默认需要审批
 _approval_switch: contextvars.ContextVar[ApprovalSwitch | None] = (
     contextvars.ContextVar("nanocode_approval_switch", default=None)
 )
+# 未绑定 ApprovalSwitch(CLI)时的进程级兜底锁,保证 begin_approval_interrupt 语义一致
+_approval_fallback_lock = threading.RLock()
 
 # 本次运行的思考强度(CLI 不设置,用默认值)
 _reasoning_effort: contextvars.ContextVar[str] = contextvars.ContextVar(
@@ -107,7 +116,7 @@ def is_approval_required() -> bool:
     """当前运行是否需要对审批工具做人工审批(唯一实时入口)。
 
     绑定会话时每次调用都从 SQLite 重新读取 sessions.approval_required;
-    读取失败时回退到内存开关快照(可读/静默降级,不打断 Agent loop)。
+    读取异常或会话记录缺失时 fail-closed(返回 True),绝不因内存快照为关闭而放行。
     未设置开关的 CLI 场景默认询问。
     """
     switch = _approval_switch.get()
@@ -119,10 +128,11 @@ def is_approval_required() -> bool:
             from nanocode_core import storage
 
             meta = storage.get_session(session_id)
-            if meta is not None:
-                return bool(meta["approval_required"])
         except Exception:
-            pass
+            return True  # 无法确认持久化审批状态 -> fail-closed
+        if meta is None:
+            return True  # 会话记录缺失/已删除,无法确认 -> fail-closed
+        return bool(meta["approval_required"])
     return bool(switch.enabled)
 
 
@@ -133,8 +143,35 @@ def tool_requires_approval(tool_name: str) -> bool:
 
 
 def should_request_approval(tool_name: str) -> bool:
-    """审批弹窗的唯一判断入口:工具在审批范围内且当前会话开关开启。"""
+    """审批弹窗的纯判断入口:工具在审批范围内且当前会话开关开启。"""
     return tool_requires_approval(tool_name) and is_approval_required()
+
+
+def begin_approval_interrupt(tool_name: str) -> tuple[bool, ApprovalSwitch | None]:
+    """原子判断并登记“即将进入 interrupt”的意图,供 tool_node 在任何执行前调用。
+
+    与 /api/approval-mode 共享同一把锁:要么关闭开关先完成(本次判断读到 False,
+    不弹窗直接执行),要么本函数先登记 pending_intent(关闭请求被拒绝并保持开启),
+    不存在“检查无待审批 -> 关闭 -> interrupt 仍挂起”的中间态。
+    """
+    switch = _approval_switch.get()
+    if not tool_requires_approval(tool_name):
+        return False, switch
+    lock = switch.lock if switch is not None else _approval_fallback_lock
+    with lock:
+        if not is_approval_required():
+            return False, switch
+        if switch is not None:
+            switch.pending_intent = True
+        return True, switch
+
+
+def end_approval_interrupt(switch: ApprovalSwitch | None) -> None:
+    """interrupt 已返回(批准/拒绝)后清除挂起意图标记。"""
+    if switch is None:
+        return
+    with switch.lock:
+        switch.pending_intent = False
 
 
 # ------------------------------------------------------------- 思考强度
@@ -238,6 +275,19 @@ def emit_event(event: dict) -> None:
         sink(event)
     except Exception:
         pass
+
+
+def is_loopback_address(host: str) -> bool:
+    """host 是否为回环/本机访问地址(测试客户端 testclient 视为本机)。"""
+    text = (host or "").strip().strip("[]").lower()
+    if not text:
+        return False
+    if text in ("localhost", "testclient"):
+        return True
+    try:
+        return ipaddress.ip_address(text).is_loopback
+    except ValueError:
+        return False
 
 
 def resolve_workspace(path: str | None) -> tuple[str, str]:

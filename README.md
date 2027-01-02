@@ -399,7 +399,9 @@ Web 端（顶栏「服务」按钮 + 右侧抽屉）：
      timeout = 120       # 单条命令超时(秒,1–600)
      commands = ["pytest -q", { cmd = "npm run build", cwd = "frontend" }]
      ```
-   - 未配置 `commands` 时自动发现：存在 `pyproject.toml` 且当前环境已安装时运行 `pytest` / `ruff`；存在 `frontend/package.json` 时运行其 `build` / `test` 脚本；命令不存在自动跳过。
+   - 未配置 `commands` 时自动发现：存在 `pyproject.toml` 且当前环境已安装时运行 `pytest` / `ruff`；存在 `frontend/package.json` 时运行其 `build` / `test` 脚本；自动发现的工具不存在时按约定跳过。
+   - **显式配置的必需命令不存在时门禁失败**（`status=missing` 且返回 `required command not found: ...`），不会显示 missing 却总体 PASS。
+   - 配置里的 `argv` 支持 `{python}`（当前解释器）与 `{npm}`（跨平台 npm 可执行文件）占位符。本项目根目录 `verify.toml` 配置了 `{python} -m unittest discover -s tests -q`（Python 单元测试）与 `frontend` 的 `{npm} run build`；`verify --with-ui` 在质量门禁已完成前端构建时会复用构建产物跳过重复 build，避免重复/循环调用。
    - 单条命令超时(默认 120s)、输出上限 32 KiB 截断；失败生成结构化摘要（命令、退出码、关键错误行、输出片段），通过 `verify_result` 事件推给前端（消息流中的「质量门禁」可折叠卡片），并作为 SystemMessage 回传模型继续修复。
    - 普通模式：模型调用 `verify` 工具可随时运行；`verify_node` 在本批工具含 `write`/`edit` 时自动后置检查（`auto = false` 可关闭）。自进化模式：跳过自定义命令，继续由受保护的 `verify.py` 跑 compileall/evals/build，避免重复与绕过。
    - **独立验收命令（普通模式，不回滚/不提交）**：
@@ -456,12 +458,23 @@ cd frontend; npm run build    # 前端类型检查 + 构建
 ### 交付验收（web_smoke / ui_smoke）
 
 - 手动触发：`uv run python -m nanocode_core.agent.acceptance --with-ui --json`（去掉 `--with-ui` 只跑后端 Web 冒烟）。
-- `web_smoke`：用当前 Python 启动 `uvicorn web_server:app` 随机端口子进程（`NANOCODE_DB`/`NANOCODE_CONFIG` 指向项目 `data/` 内临时目录、不依赖真实 LLM），用标准库 `urllib` 检查 `GET /api/health`、`GET /api/sessions`、`GET /api/config`、`GET /api/code/tree`（断言包含 `.gitignore`/`.env.example`/`.git` 等点文件）、`POST /api/chat` 流式响应正常以 `done` 结束且无 5xx；结束清理子进程与临时目录。
-- `ui_smoke`：执行 `npm run build`，再用已有 Node + esbuild（Vite 自带）配合 `react-dom/server` 做组件级 SSR 冒烟（HeaderBar/Composer/CodeDock/共享高亮工具），并检查 `dist/index.html` 未预加载 `CodeDock-*.js`、懒加载 chunk 含编辑器/高亮/隐藏文件开关；不依赖浏览器或 jsdom。
-- 限制：项目未安装 Playwright/Cypress/vitest/jsdom，因此**未覆盖真实浏览器 E2E 交互**（点击、输入、截图）；当前用 SSR 组件冒烟 + 构建产物检查 + 后端 Web 冒烟作为最低交付门槛，如需真实浏览器验收需单独引入对应框架。
+- `web_smoke`：用当前 Python 启动 `uvicorn web_server:app` 随机端口子进程（`NANOCODE_DB`/`NANOCODE_CONFIG` 指向项目 `data/` 内临时目录、不依赖真实 LLM），用标准库 `urllib` 检查 `GET /api/health`、`GET /api/sessions`、`GET /api/config`、`GET /api/code/tree`（断言包含 `.gitignore`/`.env.example`/`.git` 等点文件）、`POST /api/chat`（无 Key 时 `meta→error→done`）、CodeDock 保存冲突检测与原子保存；结束清理子进程与临时目录。
+- `mock_model`（**模拟模型，不代表真实 DeepSeek 调用**）：启动 `tests/mock_web_server.py`（真实 app + 确定性假模型，无网络）验证成功消息流、`/api/approval-mode` 落库同步、审批拒绝/批准、停止运行中工具与 `/api/resume` 恢复。
+- `ui_smoke`：执行 `npm run build`，再用已有 Node + esbuild（Vite 自带）配合 `react-dom/server` 做组件级 SSR 冒烟（HeaderBar/Composer/CodeDock/共享高亮工具）、模拟 `fetch` 检查前端审批同步与 CodeDock 冲突解析，并检查构建产物（CodeDock 懒加载、Markdown/highlight/react-vendor 分包后无 >500 kB 警告）；不依赖浏览器或 jsdom。
+- 限制：项目未安装 Playwright/Cypress/vitest/jsdom，因此**未覆盖真实浏览器 E2E 交互**（点击、输入、截图）与真实模型联网调用；当前用 SSR/模拟 fetch/静态钩子检查 + 构建产物检查 + 后端真实服务与模拟模型冒烟作为交付门槛。
 - 与 `verify.py` 集成：完整验证（`run_evals=True` 且项目根为真实仓库）提交成功后自动跑 `web_smoke`；自进化默认跳过 `ui_smoke`（耗时），可用 `run_verify(..., with_ui=True)` 或独立命令触发。验收失败只记录在 `result["acceptance"]` 并通过 notice/feedback 提示，**不触发自动回滚**。
 - 普通模式独立验收：`uv run python -m nanocode_core.agent.verify --with-ui --json` 或会话内 `/verify --with-ui`，复用上述检查但**不 commit/不回滚**；失败摘要回传给模型同轮续修。
 
-## 安全提示
+## 安全提示与权限模型
 
 该应用允许模型执行 Shell 命令；API Key 可来自环境变量或被保存到项目根目录 `data/config.json`（目录 700、文件 600，`data/` 已在 `.gitignore` 中忽略）。请仅在本地受信任环境运行，不要将服务直接暴露到公网，也不要将真实密钥提交到仓库。
+
+| 操作者/路径 | 权限边界 |
+|---|---|
+| 本机用户手动操作（浏览器 CodeDock、`/api/jobs`、审批按钮、配置） | 视为受信本机用户授权：默认只监听回环地址（`--host` 非回环会拒绝启动，非回环来源请求返回 403）；当前没有登录认证，因此不要对外监听/暴露。`/api/jobs` 以当前 OS 用户权限执行任意命令。 |
+| CodeDock 保存受保护路径 | 允许用户本人手动编辑，但后端要求显式 `confirm_protected=true`，前端会弹出二次确认并显示「受保护路径」标记；Agent 的 `write/edit` 仍一律拒绝。 |
+| Agent 只读工具 `read/grep/glob` | 统一经 `safety.resolve_workspace_path()` 限定在**选定工作区**内：拒绝 `..`、工作区外绝对路径及指向外部的符号链接；无需人工审批（既有只读约定）。 |
+| Agent 写工具 `write/edit` | 工作区边界 + 项目 `PROTECTED_PATHS` / `EVOLVABLE_PATHS` 白名单 + 人工审批闸门（开启时）。 |
+| Agent `bash` / `job_start` | 属于 `APPROVAL_TOOLS`，开启人工审批时必须先经用户授权才执行。**普通模式 Shell 的信任边界是选定的工作区 + 当前 OS 用户权限**：`check_bash_command` 只是拦截明显 `..`/`~`/环境变量/工作区外绝对路径的启发式检查，**不是可靠的 OS 沙箱**；关闭人工审批时等价于用户显式授权的完全信任模式，仅应在受信工作区使用。普通模式 Shell 可通过重定向修改工作区内任意文件（包括项目受保护路径），无法用正则可靠阻止；需要强隔离时请使用操作系统容器/沙箱或保持审批开启。 |
+| 自进化模式 | 保持严格限制：`bash` 只允许只读/验证白名单，按参数列表直接执行（不经过 shell），拒绝重定向/操作符/内联执行；`write/edit` 仍受受保护路径与可进化白名单约束。 |
+| 外部监听 | 当前不支持：`nanocode web --host 0.0.0.0` 会拒绝启动，非回环客户端请求 403；需先设计身份认证、CSRF/来源防护与危险操作授权后再开放。 |

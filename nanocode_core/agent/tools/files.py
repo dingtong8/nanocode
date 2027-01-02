@@ -7,7 +7,7 @@ from langchain.tools import tool
 
 from nanocode_core.common.runtime import is_cancelled, workspace
 from nanocode_core.common.text import rel_path, should_ignore, truncate
-from nanocode_core.safety import check_write_path
+from nanocode_core.safety import check_write_path, resolve_workspace_path
 from nanocode_core.settings import CANCELLED_TOOL_RESULT
 
 
@@ -23,8 +23,11 @@ def read(path: str, offset: int = 1, limit: int = 2000) -> str:
     """
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
+    target, error = resolve_workspace_path(path)
+    if error:
+        return f"error: {error}"
     try:
-        file = Path(workspace(), path).expanduser()
+        file = Path(target)
         lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return f"error: file not found: {path}"
@@ -52,7 +55,10 @@ def grep(pattern: str, path: str = ".", include: str = "*") -> str:
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     cwd = workspace()
-    root = Path(cwd, path)
+    root_path, error = resolve_workspace_path(path, cwd)
+    if error:
+        return f"error: {error}"
+    root = Path(root_path)
     if not root.exists():
         return f"error: path not found: {path}"
 
@@ -61,17 +67,19 @@ def grep(pattern: str, path: str = ".", include: str = "*") -> str:
     except re.error as err:
         return f"error: invalid regex: {err}"
 
-    files = (
-        [root]
-        if root.is_file()
-        else [
-            f
-            for f in root.rglob("*")
-            if f.is_file()
-            and f.match(include)
-            and not should_ignore(Path(rel_path(f, cwd)).parts)
-        ]
-    )
+    if root.is_file():
+        files = [root]
+    else:
+        files = []
+        for f in root.rglob("*"):
+            if not f.is_file() or not f.match(include):
+                continue
+            if should_ignore(Path(rel_path(f, cwd)).parts):
+                continue
+            # 防止经符号链接/特殊路径读到工作区外的文件
+            if resolve_workspace_path(str(f), cwd)[1]:
+                continue
+            files.append(f)
 
     results = []
     for file in files:
@@ -102,15 +110,28 @@ def glob(pattern: str, path: str = ".") -> str:
     if is_cancelled():
         return CANCELLED_TOOL_RESULT
     cwd = workspace()
-    root = Path(cwd, path)
+    root_path, error = resolve_workspace_path(path, cwd)
+    if error:
+        return f"error: {error}"
+    root = Path(root_path)
     if not root.is_dir():
         return f"error: directory not found: {path}"
+    pattern_path = Path(pattern)
+    if pattern_path.is_absolute() or ".." in pattern_path.parts:
+        return f"error: pattern must stay inside the workspace: {pattern}"
+    try:
+        candidates = list(root.glob(pattern))
+    except (OSError, ValueError, NotImplementedError) as err:
+        return f"error: invalid glob pattern: {err}"
 
-    matches = [
-        f
-        for f in root.glob(pattern)
-        if f.is_file() and not should_ignore(Path(rel_path(f, cwd)).parts)
-    ]
+    matches = []
+    for f in candidates:
+        if not f.is_file() or should_ignore(Path(rel_path(f, cwd)).parts):
+            continue
+        # 匹配结果若经符号链接指向工作区外则丢弃
+        if resolve_workspace_path(str(f), cwd)[1]:
+            continue
+        matches.append(f)
     if not matches:
         return f"no files match {pattern}"
 

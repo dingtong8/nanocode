@@ -1,0 +1,12 @@
+enabled = true
+auto = true
+timeout = 180
+
+[[commands]]
+label = "python unittest"
+argv = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-q"]
+
+[[commands]]
+label = "frontend build"
+argv = ["{npm}", "run", "build"]
+cwd = "frontend"

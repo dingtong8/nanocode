@@ -125,6 +125,11 @@ class CodeEndpointTests(ApiTestBase):
         (self.ws / ".git").mkdir()
         (self.ws / "big.txt").write_bytes(b"x" * (1024 * 1024 + 10))
         (self.ws / "bin.dat").write_bytes(b"\x00\x01abc")
+        (self.ws / "nonutf8.txt").write_bytes(b"\xff\xfeabc")
+        # 测试工作区位于项目 data/ 内;把项目根指到临时工作区,避免所有文件都命中 data/ 受保护前缀
+        project_patch = mock.patch.object(routes_code, "PROJECT_ROOT", str(self.ws))
+        project_patch.start()
+        self.addCleanup(project_patch.stop)
 
     def test_tree_and_read_write_roundtrip(self):
         res = self.client.get("/api/code/tree", params={"workspace": str(self.ws)}).json()
@@ -132,11 +137,20 @@ class CodeEndpointTests(ApiTestBase):
         names = [entry["name"] for entry in res["entries"]]
         self.assertEqual(
             set(names),
-            {"hello.py", "sub", "big.txt", "bin.dat", ".env", ".gitignore", ".git"},
+            {
+                "hello.py",
+                "sub",
+                "big.txt",
+                "bin.dat",
+                "nonutf8.txt",
+                ".env",
+                ".gitignore",
+                ".git",
+            },
         )
         self.assertEqual(res["entries"][0]["type"], "dir")  # 目录排前面
         self.assertFalse(res["truncated"])
-        self.assertEqual(res["total"], 7)
+        self.assertEqual(res["total"], 8)
 
         res = self.client.get(
             "/api/code/tree", params={"workspace": str(self.ws), "path": "sub"}
@@ -149,12 +163,20 @@ class CodeEndpointTests(ApiTestBase):
         ).json()
         self.assertTrue(res["ok"])
         self.assertIn("def greet", res["content"])
+        self.assertTrue(res["hash"])
 
         saved = self.client.post(
             "/api/code/file",
-            json={"workspace": str(self.ws), "path": "hello.py", "content": "x = 1\n"},
+            json={
+                "workspace": str(self.ws),
+                "path": "hello.py",
+                "content": "x = 1\n",
+                "base_hash": res["hash"],
+            },
         ).json()
         self.assertTrue(saved["ok"])
+        self.assertTrue(saved["hash"])
+        self.assertNotEqual(saved["hash"], res["hash"])
         self.assertEqual((self.ws / "hello.py").read_text(encoding="utf-8"), "x = 1\n")
 
     def test_tree_truncates_large_directories(self):
@@ -179,7 +201,12 @@ class CodeEndpointTests(ApiTestBase):
         self.assertIn("SECRET=1", res["content"])
         saved = self.client.post(
             "/api/code/file",
-            json={"workspace": str(self.ws), "path": ".env", "content": "SECRET=2\n"},
+            json={
+                "workspace": str(self.ws),
+                "path": ".env",
+                "content": "SECRET=2\n",
+                "base_hash": res["hash"],
+            },
         ).json()
         self.assertTrue(saved["ok"])
         self.assertEqual((self.ws / ".env").read_text(encoding="utf-8"), "SECRET=2\n")
@@ -210,6 +237,126 @@ class CodeEndpointTests(ApiTestBase):
         ).json()
         self.assertFalse(res["ok"])
         self.assertIn("二进制", res["error"])
+
+    def test_protected_path_requires_explicit_user_confirmation(self):
+        protected = self.ws / "nanocode_core" / "safety.py"
+        protected.parent.mkdir(parents=True)
+        protected.write_text("OLD = 1\n", encoding="utf-8")
+        with mock.patch.object(routes_code, "PROJECT_ROOT", str(self.ws)):
+            read = self.client.get(
+                "/api/code/file",
+                params={"workspace": str(self.ws), "path": "nanocode_core/safety.py"},
+            ).json()
+            self.assertTrue(read["ok"])
+            self.assertTrue(read["protected"])
+            self.assertEqual(read["protected_path"], "nanocode_core/safety.py")
+
+            denied = self.client.post(
+                "/api/code/file",
+                json={
+                    "workspace": str(self.ws),
+                    "path": "nanocode_core/safety.py",
+                    "content": "NEW = 2\n",
+                },
+            ).json()
+            self.assertFalse(denied["ok"])
+            self.assertTrue(denied["protected"])
+            self.assertIn("受保护路径", denied["error"])
+            self.assertEqual(protected.read_text(encoding="utf-8"), "OLD = 1\n")
+
+            saved = self.client.post(
+                "/api/code/file",
+                json={
+                    "workspace": str(self.ws),
+                    "path": "nanocode_core/safety.py",
+                    "content": "NEW = 2\n",
+                    "base_hash": read["hash"],
+                    "confirm_protected": True,
+                },
+            ).json()
+            self.assertTrue(saved["ok"])
+            self.assertEqual(protected.read_text(encoding="utf-8"), "NEW = 2\n")
+
+    def test_non_utf8_file_rejected_losslessly(self):
+        res = self.client.get(
+            "/api/code/file", params={"workspace": str(self.ws), "path": "nonutf8.txt"}
+        ).json()
+        self.assertFalse(res["ok"])
+        self.assertIn("UTF-8", res["error"])
+        self.assertEqual((self.ws / "nonutf8.txt").read_bytes(), b"\xff\xfeabc")
+
+    def test_save_detects_external_modification_conflict(self):
+        opened = self.client.get(
+            "/api/code/file", params={"workspace": str(self.ws), "path": "hello.py"}
+        ).json()
+        base_hash = opened["hash"]
+        (self.ws / "hello.py").write_bytes(b"external change\n")
+
+        conflict = self.client.post(
+            "/api/code/file",
+            json={
+                "workspace": str(self.ws),
+                "path": "hello.py",
+                "content": "my local edit\n",
+                "base_hash": base_hash,
+            },
+        ).json()
+        self.assertFalse(conflict["ok"])
+        self.assertEqual(conflict["code"], "conflict")
+        self.assertEqual(conflict["current_content"], "external change\n")
+        self.assertNotEqual(conflict["current_hash"], base_hash)
+        # 冲突时不得覆盖磁盘上的新内容
+        self.assertEqual((self.ws / "hello.py").read_bytes(), b"external change\n")
+
+        # 缺少 base_hash 也不能无条件保存
+        missing = self.client.post(
+            "/api/code/file",
+            json={"workspace": str(self.ws), "path": "hello.py", "content": "x\n"},
+        ).json()
+        self.assertFalse(missing["ok"])
+        self.assertEqual(missing["code"], "conflict")
+
+        # 用户在确认冲突后以最新哈希显式覆盖
+        overwritten = self.client.post(
+            "/api/code/file",
+            json={
+                "workspace": str(self.ws),
+                "path": "hello.py",
+                "content": "my local edit\n",
+                "base_hash": conflict["current_hash"],
+            },
+        ).json()
+        self.assertTrue(overwritten["ok"])
+        self.assertEqual((self.ws / "hello.py").read_text(encoding="utf-8"), "my local edit\n")
+
+    def test_save_failure_leaves_no_temp_file_or_partial_content(self):
+        opened = self.client.get(
+            "/api/code/file", params={"workspace": str(self.ws), "path": "hello.py"}
+        ).json()
+        original_bytes = (self.ws / "hello.py").read_bytes()
+        with mock.patch.object(routes_code.os, "replace", side_effect=OSError("disk full")):
+            failed = self.client.post(
+                "/api/code/file",
+                json={
+                    "workspace": str(self.ws),
+                    "path": "hello.py",
+                    "content": "partial\n",
+                    "base_hash": opened["hash"],
+                },
+            ).json()
+        self.assertFalse(failed["ok"])
+        self.assertIn("保存失败", failed["error"])
+        self.assertEqual((self.ws / "hello.py").read_bytes(), original_bytes)
+        self.assertEqual(list(self.ws.glob(".*.tmp")), [])
+        self.assertTrue(opened["ok"])
+
+    def test_non_loopback_client_is_rejected(self):
+        remote = TestClient(app, client=("192.168.1.50", 50000))
+        res = remote.get("/api/health")
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("仅允许本机访问", res.json()["error"])
+        # 本地来源保持可用
+        self.assertEqual(self.client.get("/api/health").status_code, 200)
 
     def test_python_symbols_and_invalid_syntax(self):
         content = (

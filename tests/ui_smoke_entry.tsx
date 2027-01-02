@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { HeaderBar } from "../frontend/src/components/HeaderBar";
 import CodeDock from "../frontend/src/components/CodeDock";
 import { Composer } from "../frontend/src/components/Composer";
+import { CodeApiError, saveCodeFile, setApprovalMode } from "../frontend/src/api";
 import { highlightText, languageForPath } from "../frontend/src/utils/highlight";
 
 type Check = { name: string; ok: boolean; detail: string };
@@ -17,7 +18,7 @@ function checkHtml(name: string, html: string, needles: string[]): Check {
   };
 }
 
-export function runSmoke(): Check[] {
+export async function runSmoke(): Promise<Check[]> {
   const checks: Check[] = [];
 
   const headerHtml = renderToStaticMarkup(
@@ -126,6 +127,86 @@ export function runSmoke(): Check[] {
     ok: escaped.includes("&lt;script&gt;") && !escaped.includes("<script>"),
     detail: escaped,
   });
+
+  // 前端 API 交互冒烟(模拟 fetch,无真实浏览器/服务):审批开关同步与 CodeDock 冲突解析
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  let payload: Record<string, unknown> = {};
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    calls.push({ url: String(input), body });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => payload,
+    } as Response;
+  }) as typeof fetch;
+  try {
+    payload = { ok: true, approval_required: true };
+    const approval = await setApprovalMode("sid-1", true);
+    const approveCall = calls[calls.length - 1];
+    checks.push({
+      name: "frontend approval sync posts enabled and uses confirmed value",
+      ok:
+        approval.approval_required === true &&
+        approveCall.url === "/api/approval-mode" &&
+        approveCall.body.session_id === "sid-1" &&
+        approveCall.body.enabled === true,
+      detail: JSON.stringify(approveCall),
+    });
+
+    payload = { ok: false, error: "有工具调用等待人工审批，请先批准或拒绝" };
+    let approveError = "";
+    try {
+      await setApprovalMode("sid-1", false);
+    } catch (err) {
+      approveError = (err as Error).message;
+    }
+    checks.push({
+      name: "frontend approval sync surfaces backend failure as readable error",
+      ok: approveError.includes("等待人工审批"),
+      detail: approveError || "no error",
+    });
+
+    payload = { ok: true, path: "a.txt", size: 6, hash: "h2" };
+    const saved = await saveCodeFile("ws", "a.txt", "local\n", "h1", true);
+    const saveCall = calls[calls.length - 1];
+    checks.push({
+      name: "CodeDock save sends base_hash and protected confirmation",
+      ok:
+        saved.hash === "h2" &&
+        saveCall.url === "/api/code/file" &&
+        saveCall.body.base_hash === "h1" &&
+        saveCall.body.confirm_protected === true &&
+        saveCall.body.content === "local\n",
+      detail: JSON.stringify(saveCall.body),
+    });
+
+    payload = {
+      ok: false,
+      code: "conflict",
+      error: "文件版本冲突",
+      current_hash: "h-new",
+      current_content: "remote\n",
+    };
+    let conflict: CodeApiError | null = null;
+    try {
+      await saveCodeFile("ws", "a.txt", "local\n", "h-old");
+    } catch (err) {
+      if (err instanceof CodeApiError) conflict = err;
+    }
+    checks.push({
+      name: "CodeDock conflict response keeps remote hash/content for reload or compare",
+      ok:
+        Boolean(conflict) &&
+        conflict?.code === "conflict" &&
+        conflict?.data?.current_hash === "h-new" &&
+        conflict?.data?.current_content === "remote\n",
+      detail: conflict ? String(conflict.message) : "no conflict error",
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 
   return checks;
 }

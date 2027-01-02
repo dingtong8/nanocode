@@ -5,13 +5,16 @@
 """
 
 import ast
+import hashlib
+import os
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter
 
 from nanocode_core.api.schemas import CodeSymbolsRequest, CodeWriteRequest
 from nanocode_core.common.runtime import resolve_workspace
-from nanocode_core.safety import resolve_workspace_path
+from nanocode_core.safety import PROJECT_ROOT, is_protected, resolve_workspace_path
 from nanocode_core.settings import (
     CODE_MAX_FILE_BYTES,
     CODE_MAX_SAVE_BYTES,
@@ -40,6 +43,42 @@ def _relative(target: Path, workspace: str) -> str:
             return target.relative_to(Path(workspace)).as_posix()
         except ValueError:
             return target.as_posix()
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    """同目录临时文件 + fsync + os.replace,避免中途失败留下半截文件。"""
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+    )
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(tmp_name, target.stat().st_mode)
+        except OSError:
+            pass
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _protected_project_rel(target: Path) -> str:
+    """目标文件命中项目 PROTECTED_PATHS 时返回项目内相对路径,否则空串。"""
+    try:
+        rel = target.resolve().relative_to(Path(PROJECT_ROOT).resolve()).as_posix()
+    except (OSError, ValueError):
+        return ""
+    return rel if is_protected(rel) else ""
 
 
 # ---------------------------------------------------------------- 文件树
@@ -124,11 +163,22 @@ def read_code_file(workspace: str = "", path: str = ""):
         return {"ok": False, "error": f"读取文件失败: {err}"}
     if b"\x00" in raw[:4096]:
         return {"ok": False, "error": "二进制文件,暂不支持在编辑器中打开"}
+    try:
+        content = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return {
+            "ok": False,
+            "error": "文件不是有效的 UTF-8 编码，无法无损编辑（已拒绝打开，避免保存时损坏原始字节）",
+        }
+    protected_rel = _protected_project_rel(file)
     return {
         "ok": True,
         "path": _relative(file, ws),
         "size": len(raw),
-        "content": raw.decode("utf-8", errors="replace"),
+        "content": content,
+        "hash": _sha256(raw),
+        "protected": bool(protected_rel),
+        "protected_path": protected_rel,
     }
 
 
@@ -146,12 +196,51 @@ def write_code_file(req: CodeWriteRequest):
     file = Path(target)
     if not file.is_file():
         return {"ok": False, "error": f"文件不存在: {req.path}"}
+    protected_rel = _protected_project_rel(file)
+    if protected_rel and not req.confirm_protected:
+        return {
+            "ok": False,
+            "error": (
+                f"受保护路径 {protected_rel} 属于 Agent 禁止修改范围；"
+                "如确需以用户身份手动保存，请显式确认"
+            ),
+            "protected": True,
+        }
+    try:
+        current_raw = file.read_bytes()
+    except OSError as err:
+        return {"ok": False, "error": f"读取文件失败: {err}"}
+    current_hash = _sha256(current_raw)
+    base_hash = (req.base_hash or "").strip()
+    if not base_hash or base_hash != current_hash:
+        current_content = None
+        if len(current_raw) <= CODE_MAX_FILE_BYTES:
+            try:
+                current_content = current_raw.decode("utf-8")
+            except UnicodeDecodeError:
+                current_content = None
+        return {
+            "ok": False,
+            "code": "conflict",
+            "error": (
+                "文件版本冲突：该文件在你打开后已被其他进程修改。"
+                "已保留你的本地编辑，请选择重新加载远端内容或确认用本地覆盖"
+            ),
+            "current_hash": current_hash,
+            "current_content": current_content,
+            "base_hash": base_hash,
+        }
     try:
         data = req.content.encode("utf-8")
-        file.write_bytes(data)
+        _atomic_write_bytes(file, data)
     except OSError as err:
         return {"ok": False, "error": f"保存失败: {err}"}
-    return {"ok": True, "path": _relative(file, ws), "size": len(data)}
+    return {
+        "ok": True,
+        "path": _relative(file, ws),
+        "size": len(data),
+        "hash": _sha256(data),
+    }
 
 
 # ---------------------------------------------------------------- Python 符号补全

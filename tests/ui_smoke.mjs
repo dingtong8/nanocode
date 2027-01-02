@@ -41,7 +41,7 @@ async function main() {
     if (typeof mod.runSmoke !== "function") {
       throw new Error("ui_smoke_entry.tsx does not export runSmoke()");
     }
-    for (const item of mod.runSmoke()) {
+    for (const item of await mod.runSmoke()) {
       record(item.name, item.ok, item.detail);
     }
   } finally {
@@ -103,6 +103,31 @@ async function main() {
     "approval switch syncs with backend and reconciles pending approval",
     approvalMissing.length === 0,
     approvalMissing.length ? `missing: ${approvalMissing.join(", ")}` : "sync + reconcile hooks present",
+  );
+
+  const codePanelText = readFrontend("hooks", "useCodePanel.ts");
+  const codeDockText = readFrontend("components", "CodeDock.tsx");
+  const codeConflictNeedles = [
+    [codePanelText, "baseHash"],
+    [codePanelText, "CodeApiError"],
+    [codePanelText, 'err.code === "conflict"'],
+    [codePanelText, "reloadConflict"],
+    [codePanelText, "overwriteConflict"],
+    [apiText, "confirm_protected"],
+    [codeDockText, "重新加载远端"],
+    [codeDockText, "用本地覆盖"],
+    [codeDockText, "比较：查看远端内容"],
+    [codeDockText, "受保护路径"],
+  ];
+  const codeConflictMissing = codeConflictNeedles
+    .filter(([source, needle]) => !String(source).includes(needle))
+    .map(([, needle]) => needle);
+  record(
+    "CodeDock save conflict UI and protected confirmation hooks",
+    codeConflictMissing.length === 0,
+    codeConflictMissing.length
+      ? `missing: ${codeConflictMissing.join(", ")}`
+      : "conflict reload/overwrite/compare + protected confirm present",
   );
 
   const chunks = fs.existsSync(assetsDir)

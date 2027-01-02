@@ -629,7 +629,18 @@ def run_project_checks(
     if web or with_ui:
         from nanocode_core.agent import acceptance
 
-        acc = acceptance.run_acceptance(with_ui=with_ui, project_root=str(root))
+        frontend = (root / "frontend").resolve()
+        frontend_built = any(
+            cmd.get("ok")
+            and "build" in str(cmd.get("command") or "").lower()
+            and Path(str(cmd.get("cwd") or "")).resolve() == frontend
+            for cmd in gate.get("commands") or []
+        )
+        acc = acceptance.run_acceptance(
+            with_ui=with_ui,
+            project_root=str(root),
+            skip_build=bool(with_ui and frontend_built),
+        )
         for item in acc.get("checks") or []:
             ok = bool(item.get("ok"))
             detail = str(item.get("detail") or "")

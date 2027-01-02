@@ -18,6 +18,7 @@ from nanocode_core.api import (
     routes_jobs,
     routes_sessions,
 )
+from nanocode_core.common.runtime import is_loopback_address
 
 # nanocode_core/api/app.py → nanocode_core/api → nanocode_core → 项目根目录
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -61,6 +62,25 @@ def mount_frontend(app: FastAPI, dist_dir: str) -> None:
 
 
 app = FastAPI(title="nanocode Web")
+
+
+@app.middleware("http")
+async def local_only(request, call_next):
+    """默认仅本机受信使用:/api/chat、/api/jobs、/api/code/file 等可执行/改文件接口
+    当前没有身份认证,拒绝非回环来源,避免 --host 0.0.0.0 时被局域网直接调用。"""
+    client_host = request.client.host if request.client else ""
+    if not is_loopback_address(client_host):
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": (
+                    "服务当前仅允许本机访问；如需对外监听，请先实现身份认证、"
+                    "请求来源防护与危险操作授权"
+                )
+            },
+        )
+    return await call_next(request)
+
 
 # vite dev server (5173) 等本地前端跨域调试用;生产走同域/代理
 app.add_middleware(
